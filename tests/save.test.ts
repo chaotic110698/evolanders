@@ -111,3 +111,11 @@ describe('sauvegarde v2', () => {
     expect(w2.nextJournalId).toBe(w.nextJournalId);
   });
 });
+
+describe('validation', () => {
+  it('refuse une sauvegarde sans aucune créature (monde mort à jamais)', () => {
+    const data = serializeWorld(createWorld(1), 1, 1);
+    data.creatures = [];
+    expect(migrateSave(JSON.parse(JSON.stringify(data))).status).toBe('corrupt');
+  });
+});
