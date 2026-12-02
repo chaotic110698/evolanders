@@ -1,7 +1,9 @@
 import { Rng } from '../core/rng';
-import { founderGenes, geneCost } from './genes';
-import { DEFAULT_ENV, resolveGeneration, type Environment, type Individual } from './generation';
-import type { Creature, Food } from './types';
+import { advancePlayer, decayEffects, environmentFor, initialEffects, initialPlayer, type Effects, type PlayerState } from './actions';
+import { GENE_NAMES, founderGenes, geneCost } from './genes';
+import { DEFAULT_ENV, resolveGeneration, type Environment, type GenerationResult, type Individual } from './generation';
+import { narrateGeneration, type JournalEntry } from './journal';
+import type { Creature, Food, Genes } from './types';
 
 export const WORLD_W = 1600;
 export const WORLD_H = 1000;
@@ -26,6 +28,10 @@ export interface LogEntry {
   births: number;
   deaths: number;
   rescued: boolean;
+  /** Gènes moyens de la nouvelle génération (absent des anciennes sauvegardes). */
+  means?: Genes;
+  /** Effectif par lignée (absent des anciennes sauvegardes). */
+  lineages?: Record<number, number>;
 }
 
 export interface World {
@@ -42,6 +48,12 @@ export interface World {
   foodAccumulator: number;
   env: Environment;
   history: LogEntry[];
+  effects: Effects;
+  player: PlayerState;
+  journal: JournalEntry[];
+  nextJournalId: number;
+  /** Identifiant de la dernière entrée du journal vue par le joueur. */
+  journalSeen: number;
 }
 
 export function createWorld(seed: number, creatureCount = 60): World {
@@ -58,6 +70,11 @@ export function createWorld(seed: number, creatureCount = 60): World {
     foodAccumulator: 0,
     env: { ...DEFAULT_ENV },
     history: [],
+    effects: initialEffects(),
+    player: initialPlayer(),
+    journal: [],
+    nextJournalId: 1,
+    journalSeen: 0,
   };
   for (let i = 0; i < creatureCount; i++) {
     world.creatures.push(
@@ -104,11 +121,11 @@ export function livingCreatures(world: World): Creature[] {
 export function advanceWorldGeneration(world: World): LogEntry {
   const parents = livingCreatures(world);
   const pop: Individual[] = parents.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes }));
-  const result = resolveGeneration(pop, world.env, world.rng);
+  const result = resolveGeneration(pop, environmentFor(world), world.rng);
 
   const byId = new Map(parents.map((c) => [c.id, c]));
   for (const c of parents) c.dying = FADE_SECONDS;
-  world.generation++;
+  const entry = finishGeneration(world, pop, result);
   for (const o of result.offspring) {
     const parent = byId.get(o.parentId)!;
     const a = world.rng.range(0, Math.PI * 2);
@@ -117,15 +134,33 @@ export function advanceWorldGeneration(world: World): LogEntry {
   }
   // On reporte le reliquat pour ne pas perdre de temps (cohérent avec le rattrapage).
   world.generationTime = Math.max(0, world.generationTime - world.generationSeconds);
+  return entry;
+}
 
+/**
+ * Étape commune au direct et au rattrapage, une fois la génération résolue :
+ * numéro, historique, journal, usure des effets du joueur.
+ */
+export function finishGeneration(world: World, parents: readonly Individual[], result: GenerationResult): LogEntry {
+  world.generation++;
+  const kids = result.offspring;
+  const means = {} as Genes;
+  for (const g of GENE_NAMES) means[g] = kids.reduce((sum, o) => sum + o.genes[g], 0) / Math.max(1, kids.length);
+  const lineages: Record<number, number> = {};
+  for (const o of kids) lineages[o.lineage] = (lineages[o.lineage] ?? 0) + 1;
   const entry: LogEntry = {
     generation: world.generation,
-    population: result.offspring.length,
-    births: result.offspring.length,
+    population: kids.length,
+    births: kids.length,
     deaths: parents.length,
     rescued: result.rescued,
+    means,
+    lineages,
   };
+  const previous = world.history[world.history.length - 1];
   pushHistory(world, entry);
+  narrateGeneration(world, entry, previous);
+  decayEffects(world);
   return entry;
 }
 
@@ -144,6 +179,7 @@ export const clampY = (y: number) => Math.max(MARGIN, Math.min(WORLD_H - MARGIN,
 export function step(world: World, dt: number): void {
   world.time += dt;
   world.generationTime += dt;
+  advancePlayer(world, dt);
 
   world.foodAccumulator += FOOD_RATE * dt;
   while (world.foodAccumulator >= 1) {
