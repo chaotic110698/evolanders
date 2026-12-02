@@ -1,5 +1,7 @@
 import { Rng } from '../core/rng';
-import type { Creature, Food, Genes } from './types';
+import { founderGenes, geneCost } from './genes';
+import { DEFAULT_ENV, resolveGeneration, type Environment, type Individual } from './generation';
+import type { Creature, Food } from './types';
 
 export const WORLD_W = 1600;
 export const WORLD_H = 1000;
@@ -10,39 +12,76 @@ export const FOOD_MAX = 90;
 /** Granules apparaissant par seconde. */
 export const FOOD_RATE = 6;
 
+/** Une génération dure environ une heure réelle. */
+export const GENERATION_SECONDS = 3600;
+const FADE_SECONDS = 2;
+const FOUNDER_LINEAGES = 6;
+/** Vigueur perdue par seconde, par unité de coût métabolique. */
+const DRAIN_PER_COST = 1 / 900;
+const FOOD_ENERGY = 0.08;
+
+export interface LogEntry {
+  generation: number;
+  population: number;
+  births: number;
+  deaths: number;
+  rescued: boolean;
+}
+
 export interface World {
   rng: Rng;
   time: number;
+  generation: number;
+  /** Temps écoulé dans la génération courante (secondes de simulation). */
+  generationTime: number;
+  /** Durée d'une génération (secondes de simulation). Raccourcie uniquement en développement. */
+  generationSeconds: number;
   creatures: Creature[];
   food: Food[];
   nextId: number;
   foodAccumulator: number;
+  env: Environment;
+  history: LogEntry[];
 }
 
-export function randomGenes(rng: Rng): Genes {
-  return {
-    speed: rng.range(40, 110),
-    size: rng.range(6, 14),
-    vision: rng.range(80, 220),
-  };
-}
-
-export function createWorld(seed: number, creatureCount = 24): World {
+export function createWorld(seed: number, creatureCount = 60): World {
   const rng = new Rng(seed);
-  const world: World = { rng, time: 0, creatures: [], food: [], nextId: 1, foodAccumulator: 0 };
+  const world: World = {
+    rng,
+    time: 0,
+    generation: 0,
+    generationTime: 0,
+    generationSeconds: GENERATION_SECONDS,
+    creatures: [],
+    food: [],
+    nextId: 1,
+    foodAccumulator: 0,
+    env: { ...DEFAULT_ENV },
+    history: [],
+  };
   for (let i = 0; i < creatureCount; i++) {
-    world.creatures.push({
-      id: world.nextId++,
-      x: rng.range(MARGIN, WORLD_W - MARGIN),
-      y: rng.range(MARGIN, WORLD_H - MARGIN),
-      angle: rng.range(0, Math.PI * 2),
-      wanderTimer: rng.range(0.5, 3),
-      genes: randomGenes(rng),
-      eaten: 0,
-    });
+    world.creatures.push(
+      newCreature(world, founderGenes(rng), i % FOUNDER_LINEAGES, rng.range(MARGIN, WORLD_W - MARGIN), rng.range(MARGIN, WORLD_H - MARGIN), 1),
+    );
   }
   for (let i = 0; i < FOOD_MAX / 2; i++) spawnFood(world);
   return world;
+}
+
+function newCreature(world: World, genes: Creature['genes'], lineage: number, x: number, y: number, appear: number): Creature {
+  return {
+    id: world.nextId++,
+    x,
+    y,
+    angle: world.rng.range(0, Math.PI * 2),
+    wanderTimer: world.rng.range(0.5, 3),
+    genes,
+    lineage,
+    energy: 0.6,
+    eaten: 0,
+    birthGeneration: world.generation,
+    appear,
+  };
 }
 
 function spawnFood(world: World): void {
@@ -53,9 +92,49 @@ function spawnFood(world: World): void {
   });
 }
 
+export function livingCreatures(world: World): Creature[] {
+  return world.creatures.filter((c) => c.dying === undefined);
+}
+
+/**
+ * Termine la génération : le résolveur statistique décide qui meurt et qui se
+ * reproduit. Les morts s'effacent progressivement, les nouveau-nés apparaissent
+ * près de leur parent.
+ */
+export function advanceWorldGeneration(world: World): LogEntry {
+  const parents = livingCreatures(world);
+  const pop: Individual[] = parents.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes }));
+  const result = resolveGeneration(pop, world.env, world.rng);
+
+  const byId = new Map(parents.map((c) => [c.id, c]));
+  for (const c of parents) c.dying = FADE_SECONDS;
+  world.generation++;
+  for (const o of result.offspring) {
+    const parent = byId.get(o.parentId)!;
+    const a = world.rng.range(0, Math.PI * 2);
+    const r = parent.genes.size * 2.5;
+    world.creatures.push(newCreature(world, o.genes, o.lineage, clampX(parent.x + Math.cos(a) * r), clampY(parent.y + Math.sin(a) * r), 0));
+  }
+  world.generationTime = 0;
+
+  const entry: LogEntry = {
+    generation: world.generation,
+    population: result.offspring.length,
+    births: result.offspring.length,
+    deaths: parents.length,
+    rescued: result.rescued,
+  };
+  world.history.push(entry);
+  return entry;
+}
+
+const clampX = (x: number) => Math.max(MARGIN, Math.min(WORLD_W - MARGIN, x));
+const clampY = (y: number) => Math.max(MARGIN, Math.min(WORLD_H - MARGIN, y));
+
 /** Avance la simulation de `dt` secondes. Pure : ne touche ni au DOM ni à l'horloge. */
 export function step(world: World, dt: number): void {
   world.time += dt;
+  world.generationTime += dt;
 
   world.foodAccumulator += FOOD_RATE * dt;
   while (world.foodAccumulator >= 1) {
@@ -64,10 +143,23 @@ export function step(world: World, dt: number): void {
   }
 
   for (const c of world.creatures) stepCreature(world, c, dt);
+
+  // Retire les créatures dont le fondu est terminé.
+  world.creatures = world.creatures.filter((c) => c.dying === undefined || c.dying > 0);
+
+  if (world.generationTime >= world.generationSeconds) advanceWorldGeneration(world);
 }
 
 function stepCreature(world: World, c: Creature, dt: number): void {
   const { rng } = world;
+
+  if (c.dying !== undefined) {
+    c.dying -= dt;
+    return;
+  }
+  if (c.appear < 1) c.appear = Math.min(1, c.appear + dt / FADE_SECONDS);
+
+  c.energy = Math.max(0.05, c.energy - geneCost(c.genes) * DRAIN_PER_COST * dt);
 
   // Cible : granule le plus proche dans le champ de vision.
   let target: Food | undefined;
@@ -111,6 +203,7 @@ function stepCreature(world: World, c: Creature, dt: number): void {
     if (dx * dx + dy * dy <= reach * reach) {
       world.food.splice(i, 1);
       c.eaten++;
+      c.energy = Math.min(1, c.energy + FOOD_ENERGY);
     }
   }
 }
