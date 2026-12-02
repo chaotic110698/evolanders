@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
+import { applyAction } from '../src/sim/actions';
 import { catchUp } from '../src/sim/catchup';
 import { createWorld, step } from '../src/sim/world';
 import { IdbStore } from '../src/storage/idb';
@@ -75,5 +76,38 @@ describe('sauvegarde', () => {
     await s.save(data);
     data.generation = 99;
     expect(((await s.load()) as any).generation).toBe(0);
+  });
+});
+
+describe('sauvegarde v2', () => {
+  it('migre une sauvegarde v1 : effets, joueur et journal par défaut', () => {
+    const w = createWorld(1);
+    const v2 = serializeWorld(w, 1, 5) as any;
+    const v1: any = { ...v2, version: 1 };
+    for (const k of ['effects', 'player', 'journal', 'nextJournalId', 'journalSeen']) delete v1[k];
+    const res = migrateSave(v1);
+    expect(res.status).toBe('ok');
+    if (res.status !== 'ok') return;
+    expect(res.data.version).toBe(SAVE_VERSION);
+    const w2 = restoreWorld(res.data);
+    expect(w2.player.charges).toBe(3);
+    expect(w2.effects.foodBoostLeft).toBe(0);
+    expect(w2.journal).toEqual([]);
+  });
+
+  it('conserve actions, effets et journal', async () => {
+    const w = createWorld(2);
+    applyAction(w, { type: 'food' });
+    applyAction(w, { type: 'warm' });
+    catchUp(w, 2 * 3600);
+    w.journalSeen = 3;
+    const res = migrateSave(JSON.parse(JSON.stringify(serializeWorld(w, 2, 1))));
+    if (res.status !== 'ok') throw new Error('invalide');
+    const w2 = restoreWorld(res.data);
+    expect(w2.player).toEqual(w.player);
+    expect(w2.effects).toEqual(w.effects);
+    expect(w2.journal).toEqual(w.journal);
+    expect(w2.journalSeen).toBe(3);
+    expect(w2.nextJournalId).toBe(w.nextJournalId);
   });
 });
