@@ -1,0 +1,118 @@
+import type { Rng } from '../core/rng';
+import { GENE_DEFS, geneCost, inheritGenes } from './genes';
+import type { Genes } from './types';
+
+/** Un individu tel que vu par le résolveur : de la donnée pure, sans position. */
+export interface Individual {
+  id: number;
+  lineage: number;
+  genes: Genes;
+}
+
+export interface Environment {
+  /** Énergie de nourriture disponible pour toute la population sur une génération. */
+  foodSupply: number;
+  maxPopulation: number;
+  /** Plancher anti-extinction : en dessous, les meilleurs sont clonés. */
+  minPopulation: number;
+}
+
+export const DEFAULT_ENV: Environment = {
+  foodSupply: 130,
+  maxPopulation: 120,
+  minPopulation: 8,
+};
+
+/** Énergie nécessaire pour produire un descendant. */
+export const BIRTH_COST = 1;
+export const MAX_CHILDREN = 3;
+/** Part de hasard (chance) sur la récolte d'un individu. */
+export const INTAKE_NOISE = 0.15;
+
+export interface Outcome {
+  id: number;
+  intake: number;
+  cost: number;
+  children: number;
+}
+
+export interface Offspring {
+  parentId: number;
+  lineage: number;
+  genes: Genes;
+}
+
+export interface GenerationResult {
+  outcomes: Outcome[];
+  offspring: Offspring[];
+  /** Vrai si le plancher anti-extinction a dû intervenir. */
+  rescued: boolean;
+}
+
+/** Poids dans la compétition pour la nourriture : voir loin et vite aide, être gros aussi. */
+export function harvestWeight(g: Genes): number {
+  const v = g.vision / GENE_DEFS.vision.ref;
+  const s = g.speed / GENE_DEFS.speed.ref;
+  const z = g.size / GENE_DEFS.size.ref;
+  return Math.pow(v, 0.45) * Math.pow(s, 0.35) * Math.pow(z, 0.3);
+}
+
+/** Plafond d'absorption : un grand corps mange davantage. */
+export function intakeCap(g: Genes): number {
+  const z = g.size / GENE_DEFS.size.ref;
+  return 2.4 * Math.pow(z, 1.5);
+}
+
+/**
+ * Résout une génération de façon statistique : chacun récolte sa part de nourriture,
+ * paie son coût, puis se reproduit proportionnellement à son surplus. Les parents ne
+ * survivent pas à la génération. Pure et déterministe étant donné le PRNG.
+ */
+export function resolveGeneration(pop: readonly Individual[], env: Environment, rng: Rng): GenerationResult {
+  const weights = pop.map((p) => harvestWeight(p.genes));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+
+  const outcomes: Outcome[] = [];
+  let offspring: Offspring[] = [];
+
+  pop.forEach((p, i) => {
+    const share = (env.foodSupply * (weights[i] ?? 0)) / totalWeight;
+    const luck = Math.max(0, 1 + INTAKE_NOISE * rng.gaussian());
+    const intake = Math.min(share, intakeCap(p.genes)) * luck;
+    const cost = geneCost(p.genes);
+    const surplus = intake - cost;
+    let children = 0;
+    if (surplus > 0) {
+      const expected = Math.min(MAX_CHILDREN, surplus / BIRTH_COST);
+      children = Math.floor(expected) + (rng.next() < expected - Math.floor(expected) ? 1 : 0);
+    }
+    outcomes.push({ id: p.id, intake, cost, children });
+    for (let k = 0; k < children; k++) {
+      offspring.push({ parentId: p.id, lineage: p.lineage, genes: inheritGenes(p.genes, rng) });
+    }
+  });
+
+  // Plafond : tirage sans remise (Fisher-Yates partiel), pour ne favoriser personne.
+  if (offspring.length > env.maxPopulation) {
+    const a = offspring.slice();
+    for (let i = 0; i < env.maxPopulation; i++) {
+      const j = i + rng.int(a.length - i);
+      [a[i], a[j]] = [a[j]!, a[i]!];
+    }
+    offspring = a.slice(0, env.maxPopulation);
+  }
+
+  // Plancher : on clone les mieux nourris (par surplus) avec mutation.
+  let rescued = false;
+  if (offspring.length < env.minPopulation && pop.length > 0) {
+    rescued = true;
+    const byIndex = pop.map((p, i) => ({ p, surplus: (outcomes[i]?.intake ?? 0) - (outcomes[i]?.cost ?? 0) }));
+    byIndex.sort((x, y) => y.surplus - x.surplus);
+    for (let k = 0; offspring.length < env.minPopulation; k++) {
+      const parent = byIndex[k % byIndex.length]!.p;
+      offspring.push({ parentId: parent.id, lineage: parent.lineage, genes: inheritGenes(parent.genes, rng) });
+    }
+  }
+
+  return { outcomes, offspring, rescued };
+}

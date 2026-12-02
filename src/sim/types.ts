@@ -16,8 +16,17 @@ export interface Creature {
   /** Temps restant avant de changer de cap quand rien n'est en vue. */
   wanderTimer: number;
   genes: Genes;
-  /** Nombre de granules mangés (étape 1 : simple compteur). */
+  lineage: number;
+  /** Vigueur affichée, entre 0 et 1 : baisse avec le métabolisme, remonte en mangeant. */
+  energy: number;
+  /** Granules mangés pendant la génération en cours. */
   eaten: number;
+  /** Génération de naissance. */
+  birthGeneration: number;
+  /** Apparition progressive (0 → 1), pour l'affichage. */
+  appear: number;
+  /** Secondes restantes de fondu avant disparition ; défini = condamnée (morte). */
+  dying?: number;
 }
 
 export interface Food {

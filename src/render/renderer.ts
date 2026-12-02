@@ -46,7 +46,10 @@ export class Renderer {
     }
 
     for (const c of world.creatures) {
-      const hue = 20 + (c.genes.speed - 40) * 1.2;
+      // Opacité : apparition des nouveau-nés, fondu des morts, vigueur.
+      const fade = c.dying !== undefined ? Math.max(0, c.dying / 2) : c.appear;
+      ctx.globalAlpha = fade * (0.55 + 0.45 * c.energy);
+      const hue = (c.lineage * 57) % 360;
       ctx.fillStyle = `hsl(${hue} 70% 62%)`;
       ctx.beginPath();
       ctx.ellipse(c.x, c.y, c.genes.size * 1.3, c.genes.size, c.angle, 0, Math.PI * 2);
@@ -61,5 +64,13 @@ export class Renderer {
       );
       ctx.fill();
     }
+    ctx.globalAlpha = 1;
+
+    // Indicateur provisoire (les vrais panneaux arrivent à l'étape 4).
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const living = world.creatures.filter((c) => c.dying === undefined).length;
+    ctx.font = `${Math.round(14 * (window.devicePixelRatio || 1))}px system-ui, sans-serif`;
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText(`Génération ${world.generation} · ${living} créatures`, 16, 28 * (window.devicePixelRatio || 1));
   }
 }
