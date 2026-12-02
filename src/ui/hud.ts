@@ -1,7 +1,7 @@
 import './hud.css';
 import { MAX_CHARGES, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
 import type { JournalEntry } from '../sim/journal';
-import { lineageColorName, lineageHue, lineageLabel } from '../sim/lineage';
+import { lineageColor, lineageColorName, lineageLabel } from '../sim/lineage';
 import { livingCreatures, type World } from '../sim/world';
 
 /** Délai d'inactivité avant que les panneaux ne s'effacent. */
@@ -200,7 +200,7 @@ export class Hud {
 
 function dot(lineage: number): HTMLSpanElement {
   const d = el('span', { class: 'dot' });
-  d.style.background = `hsl(${lineageHue(lineage)} 70% 62%)`;
+  d.style.background = lineageColor(lineage);
   return d;
 }
 

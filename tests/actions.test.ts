@@ -141,6 +141,6 @@ describe('actions du joueur', () => {
     applyAction(w, { type: 'protect', lineage: 2 });
     const texts = w.journal.filter((j) => j.kind === 'action').map((j) => j.text);
     expect(texts[0]).toContain('nourri');
-    expect(texts[1]).toContain('lignée verte');
+    expect(texts[1]).toContain('lignée turquoise');
   });
 });

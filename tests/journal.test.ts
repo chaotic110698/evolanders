@@ -40,7 +40,7 @@ describe('journal', () => {
     const cur = entry(2, { lineages: { 1: 50 } });
     w.history.push(prev, cur);
     narrateGeneration(w, cur, prev);
-    expect(w.journal.some((j) => j.kind === 'lineage' && j.text.includes('lignée rouge') && j.text.includes('éteinte'))).toBe(true);
+    expect(w.journal.some((j) => j.kind === 'lineage' && j.text.includes('lignée bleue') && j.text.includes('éteinte'))).toBe(true);
   });
 
   it('signale un changement de lignée dominante', () => {
@@ -49,7 +49,7 @@ describe('journal', () => {
     const cur = entry(2, { lineages: { 0: 20, 1: 30 } });
     w.history.push(prev, cur);
     narrateGeneration(w, cur, prev);
-    expect(w.journal.some((j) => j.text.includes('lignée jaune') && j.text.includes('dominante'))).toBe(true);
+    expect(w.journal.some((j) => j.text.includes('lignée orange') && j.text.includes('dominante'))).toBe(true);
   });
 
   it('signale une tendance de gène, sans la répéter à chaque génération', () => {
