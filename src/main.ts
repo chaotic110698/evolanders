@@ -65,7 +65,6 @@ async function start(): Promise<void> {
   const w = world;
   if (message) showToast(message);
 
-  const renderer = new Renderer(document.getElementById('mare') as HTMLCanvasElement);
 
   let saving = false;
   const save = async () => {
@@ -79,7 +78,10 @@ async function start(): Promise<void> {
       saving = false;
     }
   };
+  const canvas = document.getElementById('mare') as HTMLCanvasElement;
+  const renderer = new Renderer(canvas);
   const hud = new Hud({
+    deselect: () => renderer.setSelected(null),
     act: (action) => {
       const res = applyAction(w, action);
       if (res.ok) void save();
@@ -96,6 +98,13 @@ async function start(): Promise<void> {
   });
   hud.update(w);
   setInterval(() => hud.update(w), 1000);
+
+  // Toucher une créature affiche sa fiche ; toucher l'eau libre la referme.
+  canvas.addEventListener('click', (ev) => {
+    const c = renderer.pick(w, ev.clientX, ev.clientY);
+    renderer.setSelected(c?.id ?? null);
+    hud.setSelected(c?.id ?? null);
+  });
 
   setInterval(save, SAVE_EVERY_MS);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && save());
@@ -127,7 +136,7 @@ async function start(): Promise<void> {
       }
     }
     lastFrame = now;
-    renderer.draw(w);
+    renderer.draw(w, now);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

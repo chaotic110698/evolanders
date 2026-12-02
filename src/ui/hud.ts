@@ -1,7 +1,7 @@
 import './hud.css';
 import { MAX_CHARGES, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
 import { CATASTROPHES, type OptionId } from '../sim/catastrophe';
-import { GENE_NAMES } from '../sim/genes';
+import { GENE_DEFS, GENE_NAMES, geneCost, type GeneName } from '../sim/genes';
 import { renderChart } from './charts';
 import { geneSeries, lineageSeries, windowOf, type DetailedEntry, type Range } from './chart-data';
 import type { JournalEntry } from '../sim/journal';
@@ -14,6 +14,8 @@ export const IDLE_MS = 4500;
 export interface HudCallbacks {
   /** Exécute une action ; le résultat permet d'afficher un refus. */
   act(action: PlayerAction): ActionResult;
+  /** La fiche d'une créature a été fermée par le joueur. */
+  deselect(): void;
   /** Tranche la catastrophe en attente. */
   decide(option: OptionId): ActionResult;
   /** Marque le journal comme lu. */
@@ -60,6 +62,10 @@ export class Hud {
   private chartsKey = '';
   private alert = el('section', { id: 'alert', class: 'panel pinned', role: 'alertdialog' });
   private alertKey = '';
+  private card = el('section', { id: 'creature-card' });
+  private selectedId: number | null = null;
+  private cardKey = '';
+  private hint = el('div', { class: 'info hint-touch' }, 'Touchez une créature pour la détailler.');
   private idleTimer = 0;
   private lastJournalId = -1;
   private seenAtOpen = 0;
@@ -87,7 +93,7 @@ export class Hud {
       mk('cool', 'Refroidir', 'Avantage aux grands et aux lents, pénalise les rapides', () => this.run({ type: 'cool' })),
       mk('protect', 'Protéger une lignée', 'Une lignée ne s\'éteint pas pendant quelques générations', () => this.togglePicker()),
     );
-    const actions = el('section', { id: 'actions', class: 'panel' }, this.picker, row, this.info, this.message);
+    const actions = el('section', { id: 'actions', class: 'panel' }, this.card, this.picker, row, this.info, this.hint, this.message);
 
     const close = el('button', { class: 'btn', type: 'button', title: 'Fermer le journal' }, 'Fermer');
     close.addEventListener('click', () => this.toggleJournal(false));
@@ -111,6 +117,67 @@ export class Hud {
   }
 
   private world!: World;
+
+  /** Sélectionne (ou désélectionne) une créature ; sa fiche s'affiche dans le panneau du bas. */
+  setSelected(id: number | null): void {
+    this.selectedId = id;
+    this.cardKey = '';
+    if (this.world) this.renderCard(this.world);
+    this.wake();
+  }
+
+  private renderCard(world: World): void {
+    const c = this.selectedId === null ? undefined : world.creatures.find((x) => x.id === this.selectedId);
+    if (!c) {
+      if (this.selectedId !== null) {
+        this.selectedId = null;
+        this.cb.deselect();
+      }
+      this.card.classList.remove('open');
+      this.card.replaceChildren();
+      this.hint.style.display = '';
+      this.cardKey = '';
+      return;
+    }
+    this.hint.style.display = 'none';
+    const gone = c.dying !== undefined;
+    const living = livingCreatures(world);
+    const key = `${c.id}|${gone}|${Math.round(c.energy * 20)}|${c.eaten}|${world.generation}`;
+    if (key === this.cardKey) return;
+    this.cardKey = key;
+
+    const nf = (v: number, d = 1) => v.toLocaleString('fr-FR', { maximumFractionDigits: d, minimumFractionDigits: d });
+    const close = el('button', { class: 'btn small', type: 'button', title: 'Fermer la fiche' }, 'Fermer');
+    close.addEventListener('click', () => {
+      this.selectedId = null;
+      this.cb.deselect();
+      this.renderCard(this.world);
+    });
+    const head = el('header', {}, dot(c.lineage), el('strong', {}, `Créature n° ${c.id}`), el('span', { class: 'sub' }, capitalize(lineageLabel(c.lineage))), close);
+    this.card.replaceChildren(head);
+    if (gone) this.card.append(el('p', { class: 'sub' }, 'Cette créature s\'est éteinte : sa descendance prend le relais.'));
+
+    const labels: Record<GeneName, [string, string]> = { speed: ['Vitesse', ''], size: ['Taille', ''], vision: ['Vision', ''] };
+    for (const g of GENE_NAMES) {
+      const d = GENE_DEFS[g];
+      const mean = living.length ? living.reduce((sum, x) => sum + x.genes[g], 0) / living.length : c.genes[g];
+      const pos = (v: number) => `${Math.max(0, Math.min(100, ((v - d.min) / (d.max - d.min)) * 100))}%`;
+      const fill = el('span', { class: 'fill' });
+      fill.style.width = pos(c.genes[g]);
+      const tick = el('span', { class: 'tick' });
+      tick.style.left = pos(mean);
+      tick.title = `Moyenne de la mare : ${nf(mean, 0)}`;
+      this.card.append(
+        el('div', { class: 'gene' }, el('span', { class: 'gname' }, labels[g][0]), el('span', { class: 'bar' }, fill, tick), el('span', { class: 'gval' }, `${nf(c.genes[g], 0)}`)),
+      );
+    }
+    const cost = geneCost(c.genes);
+    this.card.append(
+      el('p', { class: 'facts' }, `Née à la génération ${c.birthGeneration} · vigueur ${Math.round(c.energy * 100)} % · ${c.eaten} ${c.eaten > 1 ? 'granules mangés' : 'granule mangé'} · coût d'entretien ${nf(cost, 2)} (référence 1,00)`),
+      el('p', { class: 'sub' }, 'Le trait sur chaque barre marque la moyenne de la mare.'),
+    );
+    this.card.classList.add('open');
+  }
 
   private wake(): void {
     this.root.classList.remove('idle');
@@ -310,6 +377,7 @@ export class Hud {
     for (const b of Object.values(this.buttons)) b.disabled = p.charges < 1;
 
     this.renderAlert(world);
+    this.renderCard(world);
     if (this.charts.classList.contains('open') && this.chartsKey !== `${world.generation}|${this.range}|${this.view}`) this.renderCharts();
 
     const unread = world.journal.filter((j) => j.id > world.journalSeen).length;
