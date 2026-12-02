@@ -7,7 +7,11 @@
 }
 
 #hud { position: fixed; inset: 0; pointer-events: none; font: 14px/1.4 system-ui, -apple-system, sans-serif; color: var(--text); }
-#hud * { box-sizing: border-box; }
+#hud * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* Pas de zoom au double-toucher ni de délai sur les boutons, pas de sélection de texte par erreur. */
+#hud button { touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+#hud { -webkit-user-select: none; user-select: none; }
+#journal ol, #charts .body { -webkit-user-select: text; user-select: text; }
 
 .panel {
   position: absolute;

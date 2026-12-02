@@ -48,3 +48,29 @@ describe('vue de la mare', () => {
     expect(pickCreature(world.creatures, v, 501, 500)?.id).toBe(a.id);
   });
 });
+
+import { MAX_DPR, PIXEL_BUDGET, effectiveDpr } from '../src/render/view';
+
+describe('définition du canvas', () => {
+  it('plafonne la densité à 2 (iPhone en 3x)', () => {
+    expect(effectiveDpr(390, 844, 3)).toBeLessThanOrEqual(MAX_DPR);
+    expect(effectiveDpr(390, 844, 3)).toBe(2);
+  });
+
+  it('respecte le budget de pixels sur les grands écrans', () => {
+    for (const [w, h, d] of [[1920, 1080, 2], [3840, 2160, 2], [2560, 1440, 1]] as const) {
+      const dpr = effectiveDpr(w, h, d);
+      expect(w * dpr * h * dpr).toBeLessThanOrEqual(PIXEL_BUDGET * 1.001);
+    }
+  });
+
+  it('garde la pleine définition quand l\'écran est petit', () => {
+    expect(effectiveDpr(1280, 720, 1)).toBe(1);
+    expect(effectiveDpr(800, 600, 2)).toBe(2);
+  });
+
+  it('ne tombe jamais à zéro, même avec une valeur invalide', () => {
+    expect(effectiveDpr(1000, 1000, 0)).toBeGreaterThan(0);
+    expect(effectiveDpr(1, 1, NaN)).toBeGreaterThan(0);
+  });
+});

@@ -162,7 +162,7 @@ function validate(d: any): LoadResult {
   const ok =
     num(d.savedAt) && num(d.seed) && num(d.generation) && num(d.generationTime) && num(d.nextId) && num(d.time) &&
     Array.isArray(d.rng) && d.rng.length === 4 && d.rng.every(num) &&
-    Array.isArray(d.creatures) && Array.isArray(d.history) && Array.isArray(d.journal) && d.effects && d.player && num(d.nextJournalId) && num(d.lastCatastropheGeneration) && d.env && typeof d.env === 'object' &&
+    Array.isArray(d.creatures) && d.creatures.length > 0 && Array.isArray(d.history) && Array.isArray(d.journal) && d.effects && d.player && num(d.nextJournalId) && num(d.lastCatastropheGeneration) && d.env && typeof d.env === 'object' &&
     d.creatures.every((c: any) => c && num(c.id) && num(c.x) && num(c.y) && c.genes && num(c.genes.speed) && num(c.genes.size) && num(c.genes.vision));
   return ok ? { status: 'ok', data: d as SaveData } : { status: 'corrupt', reason: 'données invalides' };
 }
