@@ -1,5 +1,7 @@
+import { advancePlayer, environmentFor } from './actions';
 import { resolveGeneration, type Individual } from './generation';
-import { MARGIN, WORLD_H, WORLD_W, newCreature, pushHistory, type LogEntry, type World } from './world';
+import { absenceText, addJournal } from './journal';
+import { MARGIN, WORLD_H, WORLD_W, finishGeneration, newCreature, type LogEntry, type World } from './world';
 
 /** Le rattrapage ne couvre jamais plus de 24 h d'absence. */
 export const MAX_CATCHUP_SECONDS = 24 * 3600;
@@ -40,22 +42,14 @@ export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
   const total = world.generationTime + applied;
   const gens = Math.floor(total / world.generationSeconds);
   world.time += applied;
+  advancePlayer(world, applied);
   world.generationTime = total - gens * world.generationSeconds;
   if (gens === 0) return report;
 
   let pop: Individual[] = living.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes }));
   for (let g = 0; g < gens; g++) {
-    const result = resolveGeneration(pop, world.env, world.rng);
-    world.generation++;
-    const entry: LogEntry = {
-      generation: world.generation,
-      population: result.offspring.length,
-      births: result.offspring.length,
-      deaths: pop.length,
-      rescued: result.rescued,
-    };
-    pushHistory(world, entry);
-    report.entries.push(entry);
+    const result = resolveGeneration(pop, environmentFor(world), world.rng);
+    report.entries.push(finishGeneration(world, pop, result));
     pop = result.offspring.map((o) => ({ id: world.nextId++, lineage: o.lineage, genes: o.genes }));
   }
 
@@ -72,5 +66,6 @@ export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
 
   report.generations = gens;
   report.populationAfter = pop.length;
+  addJournal(world, { kind: 'absence', text: absenceText(report) });
   return report;
 }
