@@ -3,7 +3,7 @@ import { lineageLabel } from './lineage';
 import type { CatchUpReport } from './catchup';
 import type { LogEntry, World } from './world';
 
-export type JournalKind = 'generation' | 'lineage' | 'trend' | 'action' | 'rescue' | 'absence';
+export type JournalKind = 'generation' | 'lineage' | 'trend' | 'action' | 'rescue' | 'absence' | 'catastrophe';
 
 export interface JournalEntry {
   id: number;

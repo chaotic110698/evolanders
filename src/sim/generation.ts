@@ -19,6 +19,8 @@ export interface Environment {
   temperature: number;
   /** Lignée protégée par le joueur, ou null. */
   protectedLineage: number | null;
+  /** Mortalité de base des nouveau-nés (0 = aucune), atténuée par la taille. */
+  epidemic: number;
 }
 
 export const DEFAULT_ENV: Environment = {
@@ -27,6 +29,7 @@ export const DEFAULT_ENV: Environment = {
   minPopulation: 8,
   temperature: 0,
   protectedLineage: null,
+  epidemic: 0,
 };
 
 /** Surplus minimal garanti à un individu d'une lignée protégée (≈ 0,7 descendant attendu). */
@@ -101,6 +104,14 @@ export function resolveGeneration(pop: readonly Individual[], env: Environment, 
       offspring.push({ parentId: p.id, lineage: p.lineage, genes: inheritGenes(p.genes, rng) });
     }
   });
+
+  // Épidémie : les nouveau-nés meurent, les plus gros résistent mieux.
+  if (env.epidemic > 0) {
+    offspring = offspring.filter((o) => {
+      const sizeNorm = (o.genes.size - GENE_DEFS.size.min) / (GENE_DEFS.size.max - GENE_DEFS.size.min);
+      return rng.next() >= env.epidemic * (1 - 0.6 * sizeNorm);
+    });
+  }
 
   // Plafond : tirage sans remise (Fisher-Yates partiel), pour ne favoriser personne.
   if (offspring.length > env.maxPopulation) {
