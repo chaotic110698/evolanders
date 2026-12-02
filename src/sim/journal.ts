@@ -3,7 +3,7 @@ import { lineageLabel } from './lineage';
 import type { CatchUpReport } from './catchup';
 import type { LogEntry, World } from './world';
 
-export type JournalKind = 'generation' | 'lineage' | 'trend' | 'action' | 'rescue' | 'absence' | 'catastrophe';
+export type JournalKind = 'generation' | 'lineage' | 'trend' | 'action' | 'rescue' | 'absence' | 'catastrophe' | 'talent' | 'phoenix' | 'silence';
 
 export interface JournalEntry {
   id: number;
@@ -12,6 +12,9 @@ export interface JournalEntry {
   kind: JournalKind;
   text: string;
   gene?: GeneName;
+  /** Pour fusionner des actions répétées dans une même génération. */
+  key?: string;
+  count?: number;
 }
 
 export const JOURNAL_LIMIT = 300;
