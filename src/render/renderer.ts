@@ -1,4 +1,4 @@
-import { lineageHue } from '../sim/lineage';
+import { lineageColor } from '../sim/lineage';
 import { FOOD_RADIUS, WORLD_H, WORLD_W, type World } from '../sim/world';
 
 /** Dessine la mare plein écran (le monde est mis à l'échelle pour couvrir le canvas). */
@@ -50,8 +50,7 @@ export class Renderer {
       // Opacité : apparition des nouveau-nés, fondu des morts, vigueur.
       const fade = c.dying !== undefined ? Math.max(0, c.dying / 2) : c.appear;
       ctx.globalAlpha = fade * (0.55 + 0.45 * c.energy);
-      const hue = lineageHue(c.lineage);
-      ctx.fillStyle = `hsl(${hue} 70% 62%)`;
+      ctx.fillStyle = lineageColor(c.lineage);
       ctx.beginPath();
       ctx.ellipse(c.x, c.y, c.genes.size * 1.3, c.genes.size, c.angle, 0, Math.PI * 2);
       ctx.fill();

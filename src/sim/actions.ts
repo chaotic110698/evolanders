@@ -19,6 +19,12 @@ export interface Effects {
   temperature: number;
   protectedLineage: number | null;
   protectionLeft: number;
+  /** Catastrophe : facteur appliqué à la nourriture, et générations restantes. */
+  foodShockFactor: number;
+  foodShockLeft: number;
+  /** Catastrophe : mortalité des nouveau-nés (0…1), et générations restantes. */
+  epidemic: number;
+  epidemicLeft: number;
 }
 
 export interface PlayerState {
@@ -35,8 +41,19 @@ export type PlayerAction =
 
 export type ActionResult = { ok: true } | { ok: false; reason: string };
 
-export const initialEffects = (): Effects => ({ foodBoostLeft: 0, temperature: 0, protectedLineage: null, protectionLeft: 0 });
+export const initialEffects = (): Effects => ({
+  foodBoostLeft: 0,
+  temperature: 0,
+  protectedLineage: null,
+  protectionLeft: 0,
+  foodShockFactor: 1,
+  foodShockLeft: 0,
+  epidemic: 0,
+  epidemicLeft: 0,
+});
 export const initialPlayer = (): PlayerState => ({ charges: MAX_CHARGES, chargeTimer: 0 });
+
+export const clampTemperature = (t: number): number => Math.max(-1, Math.min(1, t));
 
 export function rechargeSeconds(world: World): number {
   return RECHARGE_GENERATIONS * world.generationSeconds;
@@ -61,7 +78,8 @@ export function environmentFor(world: World) {
   const e = world.effects;
   return {
     ...world.env,
-    foodSupply: world.env.foodSupply * (e.foodBoostLeft > 0 ? FOOD_BOOST_FACTOR : 1),
+    foodSupply: world.env.foodSupply * (e.foodBoostLeft > 0 ? FOOD_BOOST_FACTOR : 1) * (e.foodShockLeft > 0 ? e.foodShockFactor : 1),
+    epidemic: e.epidemicLeft > 0 ? e.epidemic : 0,
     temperature: e.temperature,
     protectedLineage: e.protectionLeft > 0 ? e.protectedLineage : null,
   };
@@ -71,6 +89,8 @@ export function environmentFor(world: World) {
 export function decayEffects(world: World): void {
   const e = world.effects;
   if (e.foodBoostLeft > 0) e.foodBoostLeft--;
+  if (e.foodShockLeft > 0) e.foodShockLeft--;
+  if (e.epidemicLeft > 0) e.epidemicLeft--;
   e.temperature *= TEMPERATURE_RETENTION;
   if (Math.abs(e.temperature) < 0.05) e.temperature = 0;
   if (e.protectionLeft > 0) {
@@ -90,11 +110,11 @@ export function applyAction(world: World, action: PlayerAction): ActionResult {
       text = `Vous avez nourri la mare : nourriture abondante (+${Math.round((FOOD_BOOST_FACTOR - 1) * 100)} %) pendant ${FOOD_BOOST_GENERATIONS} générations.`;
       break;
     case 'warm':
-      e.temperature = Math.min(1, e.temperature + TEMPERATURE_STEP);
+      e.temperature = clampTemperature(e.temperature + TEMPERATURE_STEP);
       text = 'Vous avez réchauffé la mare : les grands corps souffrent, les rapides s\'en sortent mieux.';
       break;
     case 'cool':
-      e.temperature = Math.max(-1, e.temperature - TEMPERATURE_STEP);
+      e.temperature = clampTemperature(e.temperature - TEMPERATURE_STEP);
       text = 'Vous avez refroidi la mare : se déplacer coûte plus cher, les grands corps résistent mieux.';
       break;
     case 'protect': {

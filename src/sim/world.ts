@@ -2,6 +2,7 @@ import { Rng } from '../core/rng';
 import { advancePlayer, decayEffects, environmentFor, initialEffects, initialPlayer, type Effects, type PlayerState } from './actions';
 import { GENE_NAMES, founderGenes, geneCost } from './genes';
 import { DEFAULT_ENV, resolveGeneration, type Environment, type GenerationResult, type Individual } from './generation';
+import { maybeAnnounce, type PendingCatastrophe } from './catastrophe';
 import { narrateGeneration, type JournalEntry } from './journal';
 import type { Creature, Food, Genes } from './types';
 
@@ -54,6 +55,9 @@ export interface World {
   nextJournalId: number;
   /** Identifiant de la dernière entrée du journal vue par le joueur. */
   journalSeen: number;
+  /** Catastrophe annoncée, qui attend la décision du joueur. */
+  catastrophe: PendingCatastrophe | null;
+  lastCatastropheGeneration: number;
 }
 
 export function createWorld(seed: number, creatureCount = 60): World {
@@ -75,6 +79,8 @@ export function createWorld(seed: number, creatureCount = 60): World {
     journal: [],
     nextJournalId: 1,
     journalSeen: 0,
+    catastrophe: null,
+    lastCatastropheGeneration: 0,
   };
   for (let i = 0; i < creatureCount; i++) {
     world.creatures.push(
@@ -161,6 +167,7 @@ export function finishGeneration(world: World, parents: readonly Individual[], r
   pushHistory(world, entry);
   narrateGeneration(world, entry, previous);
   decayEffects(world);
+  maybeAnnounce(world);
   return entry;
 }
 
