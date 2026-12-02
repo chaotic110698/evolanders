@@ -4,6 +4,7 @@
   --text: #e6f2f5;
   --text-dim: rgba(230, 242, 245, 0.62);
   --accent: #8fd6b0;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
 #hud { position: fixed; inset: 0; pointer-events: none; font: 14px/1.4 system-ui, -apple-system, sans-serif; color: var(--text); }
@@ -28,10 +29,38 @@
 /* Quand la souris (ou le doigt) est inactive, les panneaux s'effacent. */
 #hud.idle .panel:not(.pinned) { opacity: 0; pointer-events: none; }
 
-#stats { top: max(12px, env(safe-area-inset-top)); left: 12px; min-width: 190px; }
-#stats .gen { font-size: 17px; font-weight: 600; }
-#stats .sub { color: var(--text-dim); font-size: 13px; }
-#stats .effects { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--accent); }
+/* Poste d'instruments : l'expérience, sa durée, la température, les nutriments. */
+#stats { top: max(12px, env(safe-area-inset-top)); left: 12px; min-width: 232px; padding: 9px 12px 10px; font-feature-settings: 'tnum'; }
+.lab-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; padding-bottom: 6px; margin-bottom: 7px; border-bottom: 1px solid var(--panel-border);
+  font: 600 10.5px/1.2 var(--mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--text-dim); }
+.lab-clock { color: var(--text); letter-spacing: 0.03em; }
+.lab-body { display: flex; gap: 10px; align-items: stretch; }
+.lab-left { flex: 1; min-width: 0; }
+#stats .gen { font-size: 16px; font-weight: 650; margin-bottom: 4px; }
+.readouts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 12px; }
+.readouts dt { color: var(--text-dim); }
+.readouts dd { margin: 0; text-align: right; font-family: var(--mono); font-size: 12.5px; }
+.readouts dd.up { color: #8fd6b0; }
+.readouts dd.down { color: #f18a59; }
+#stats .effects { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--accent); }
+.lab-right { display: flex; flex-direction: column; align-items: center; width: 62px; flex: none; }
+.thermo { display: block; }
+.thermo .band { opacity: 0.55; }
+.thermo .band.cold { fill: rgba(80, 150, 255, 0.16); }
+.thermo .band.calm { fill: rgba(80, 210, 150, 0.2); }
+.thermo .band.hot { fill: rgba(255, 110, 80, 0.16); }
+.thermo .tube { fill: rgba(255, 255, 255, 0.07); stroke: rgba(255, 255, 255, 0.28); stroke-width: 1; }
+.thermo .mercury { transform-box: fill-box; transform-origin: 50% 100%; transition: transform 1.2s cubic-bezier(0.3, 0.7, 0.2, 1), fill 1.2s; }
+.thermo .bulb { stroke: rgba(255, 255, 255, 0.3); stroke-width: 1; transition: fill 1.2s; }
+.thermo .tick { stroke: rgba(255, 255, 255, 0.4); stroke-width: 1; }
+.thermo .tick.major { stroke: rgba(255, 255, 255, 0.75); }
+.thermo .tick-label { fill: #9c9c9c; font: 8px var(--mono); }
+.temp-value { font: 600 12.5px/1.2 var(--mono); margin-top: -2px; white-space: nowrap; }
+.temp-zone { font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+.temp-zone[data-zone="froid-intense"], .temp-zone[data-zone="frais"] { color: #7db8ff; }
+.temp-zone[data-zone="tempere"] { color: #8fd6b0; }
+.temp-zone[data-zone="chaud"], .temp-zone[data-zone="chaleur-intense"] { color: #ff9a6b; }
+.temp-hint { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--panel-border); font-size: 11.5px; color: var(--text-dim); max-width: 262px; }
 
 #topbar { position: absolute; top: max(12px, env(safe-area-inset-top)); right: 12px; display: flex; gap: 8px; transition: opacity 0.7s ease; pointer-events: auto; }
 #hud.idle #topbar { opacity: 0; pointer-events: none; }
@@ -152,7 +181,8 @@
 @media (max-width: 560px) {
   #alert { top: 50%; transform: translate(-50%, -50%); }
   .sheet { top: auto; left: 0; width: 100vw; height: 62vh; border-radius: 14px 14px 0 0; }
-  #stats { min-width: 0; max-width: calc(100vw - 150px); }
+  #stats { min-width: 0; max-width: calc(100vw - 140px); }
+  .lab-head { flex-direction: column; gap: 2px; }
   #topbar { flex-direction: column; align-items: stretch; }
   #topbar .chip { justify-content: space-between; padding: 8px 12px; }
 }
@@ -186,3 +216,7 @@
 .btn.primary { background: rgba(235, 98, 99, 0.28); border-color: rgba(235, 98, 99, 0.6); font-weight: 600; }
 .btn.primary:hover:not(:disabled) { background: rgba(235, 98, 99, 0.42); }
 @media (max-width: 560px) { #stasis { transform: translate(-50%, calc(-50% - 90px)); } }
+
+.lineage-icon { display: block; flex: none; }
+#creature-card header .lineage-icon { margin-right: 2px; }
+#lineage-picker .btn .lineage-icon { margin: -2px 0; }

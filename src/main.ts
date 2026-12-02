@@ -10,6 +10,7 @@ import { applyAction } from './sim/actions';
 import { announce, decideCatastrophe } from './sim/catastrophe';
 import { awaken, eligibleCreatures, enterStasis } from './sim/silence';
 import { absenceText } from './sim/journal';
+import { experimentId } from './sim/temperature';
 import { Hud } from './ui/hud';
 import { showToast } from './ui/toast';
 
@@ -84,7 +85,8 @@ async function start(): Promise<void> {
   const canvas = document.getElementById('mare') as HTMLCanvasElement;
   const renderer = new Renderer(canvas);
 
-  const hud = new Hud({
+  const hud = new Hud(
+    {
     deselect: () => renderer.setSelected(null),
     awaken: () => {
       if (halted) return;
@@ -105,7 +107,9 @@ async function start(): Promise<void> {
     markJournalSeen: (id) => {
       w.journalSeen = id;
     },
-  });
+    },
+    { experimentId: experimentId(usedSeed) },
+  );
   hud.update(w);
   setInterval(() => hud.update(w), 1000);
 
