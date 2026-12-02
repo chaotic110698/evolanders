@@ -104,6 +104,8 @@ function plural(n: number, one: string, many: string): string {
 /** Bilan d'une absence, pour le journal et le message d'accueil. Chaîne vide si rien ne s'est passé. */
 export function absenceText(r: CatchUpReport): string {
   if (r.generations === 0) return '';
-  const base = `Pendant votre absence : ${plural(r.generations, 'génération', 'générations')}, population ${r.populationBefore} → ${r.populationAfter}.`;
+  const base = r.silence
+    ? `Pendant votre absence : ${plural(r.generations, 'génération', 'générations')}… puis le silence. Une seule créature a survécu.`
+    : `Pendant votre absence : ${plural(r.generations, 'génération', 'générations')}, population ${r.populationBefore} → ${r.populationAfter}.`;
   return r.capped ? `${base} L'absence dépasse 24 h : seules les 24 dernières heures sont comptées.` : base;
 }

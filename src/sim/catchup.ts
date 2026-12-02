@@ -1,7 +1,8 @@
 import { advancePlayer, environmentFor } from './actions';
 import { resolveGeneration, type Individual } from './generation';
 import { absenceText, addJournal } from './journal';
-import { MARGIN, WORLD_H, WORLD_W, finishGeneration, newCreature, toIndividuals, type LogEntry, type World } from './world';
+import { maybeSilence } from './silence';
+import { MARGIN, WORLD_H, WORLD_W, finishGeneration, livingCreatures, newCreature, toIndividuals, type LogEntry, type World } from './world';
 
 /** Le rattrapage ne couvre jamais plus de 24 h d'absence. */
 export const MAX_CATCHUP_SECONDS = 24 * 3600;
@@ -17,6 +18,8 @@ export interface CatchUpReport {
   populationBefore: number;
   populationAfter: number;
   entries: LogEntry[];
+  /** Vrai si le Grand Silence s'est déclenché à ce retour. */
+  silence: boolean;
 }
 
 /**
@@ -27,6 +30,8 @@ export interface CatchUpReport {
 export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
   const elapsed = Number.isFinite(elapsedSeconds) ? Math.max(0, elapsedSeconds) : 0;
   const applied = Math.min(elapsed, MAX_CATCHUP_SECONDS);
+  // En stase, le temps est suspendu : on ne rattrape rien tant que le survivant dort.
+  const frozen = world.stasis !== null;
 
   const living = world.creatures.filter((c) => c.dying === undefined);
   const report: CatchUpReport = {
@@ -37,14 +42,21 @@ export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
     populationBefore: living.length,
     populationAfter: living.length,
     entries: [],
+    silence: false,
   };
+
+  if (frozen) return report;
 
   const total = world.generationTime + applied;
   const gens = Math.floor(total / world.generationSeconds);
   world.time += applied;
   advancePlayer(world, applied);
   world.generationTime = total - gens * world.generationSeconds;
-  if (gens === 0) return report;
+  if (gens === 0) {
+    report.silence = maybeSilence(world, elapsed);
+    report.populationAfter = livingCreatures(world).length;
+    return report;
+  }
 
   let pop: Individual[] = toIndividuals(living);
   for (let g = 0; g < gens; g++) {
@@ -67,5 +79,7 @@ export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
   report.generations = gens;
   report.populationAfter = pop.length;
   addJournal(world, { kind: 'absence', text: absenceText(report) });
+  report.silence = maybeSilence(world, elapsed);
+  report.populationAfter = livingCreatures(world).length;
   return report;
 }

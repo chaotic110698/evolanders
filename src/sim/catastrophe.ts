@@ -95,6 +95,7 @@ export function maybeAnnounce(world: World): void {
 /** Le joueur tranche : la catastrophe frappe, plus ou moins atténuée selon son choix. */
 export function decideCatastrophe(world: World, option: OptionId): ActionResult {
   const pending = world.catastrophe;
+  if (world.stasis) return { ok: false, reason: 'La mare est en stase : réveillez-la d\'abord.' };
   if (!pending) return { ok: false, reason: 'Aucune catastrophe en attente.' };
   const def = CATASTROPHES[pending.kind];
   const chosen = def.options.find((o) => o.id === option);
