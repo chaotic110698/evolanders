@@ -7,10 +7,19 @@
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1d26; }
       canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+      #toast {
+        position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translateX(-50%);
+        max-width: min(90vw, 480px); padding: 10px 16px; border-radius: 12px;
+        background: rgba(10, 30, 40, 0.55); backdrop-filter: blur(6px); color: #e6f2f5;
+        font: 14px/1.4 system-ui, sans-serif; text-align: center;
+        opacity: 0; transition: opacity 0.6s; pointer-events: none;
+      }
+      #toast.visible { opacity: 1; }
     </style>
   </head>
   <body>
     <canvas id="mare" aria-label="La mare"></canvas>
+    <div id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
