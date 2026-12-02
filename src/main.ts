@@ -8,6 +8,7 @@ import { Autosaver } from './storage/autosave';
 import { MemoryStore, loadSave, type LoadResult, restoreWorld, type SaveStore } from './storage/save';
 import { applyAction } from './sim/actions';
 import { announce, decideCatastrophe } from './sim/catastrophe';
+import { awaken, eligibleCreatures, enterStasis } from './sim/silence';
 import { absenceText } from './sim/journal';
 import { Hud } from './ui/hud';
 import { showToast } from './ui/toast';
@@ -85,6 +86,10 @@ async function start(): Promise<void> {
 
   const hud = new Hud({
     deselect: () => renderer.setSelected(null),
+    awaken: () => {
+      if (halted) return;
+      if (awaken(w)) void save();
+    },
     act: (action) => {
       if (halted) return { ok: false, reason: 'Fenêtre suspendue : rechargez la page.' };
       const res = applyAction(w, action);
@@ -116,7 +121,26 @@ async function start(): Promise<void> {
   window.addEventListener('pagehide', save);
   void save();
 
-  if (DEV) (window as unknown as Record<string, unknown>).evolanders = { world: w, catchUp: (s: number) => catchUp(w, s), announce: (k: Parameters<typeof announce>[1]) => announce(w, k) };
+  if (DEV) {
+    // Outils de développement : absents du build public.
+    (window as unknown as Record<string, unknown>).evolanders = {
+      world: w,
+      catchUp: (seconds: number) => catchUp(w, seconds),
+      announce: (kind: Parameters<typeof announce>[1]) => announce(w, kind),
+      /** Donne un trio de talents (dont 1 de Survie) à quelques créatures. */
+      giveTrio: (count = 3) => {
+        w.creatures.slice(0, count).forEach((c) => {
+          c.talents = ['resistant', 'glouton', 'frugal'];
+          c.talentAges = [0, 0, 0];
+        });
+      },
+      /** Déclenche le Grand Silence tout de suite (si une créature est éligible). */
+      silence: () => {
+        const survivor = eligibleCreatures(w)[0];
+        return survivor ? enterStasis(w, survivor.id) : false;
+      },
+    };
+  }
 
   const FIXED_DT = 1 / 60;
   const clock = new FrameClock(performance.now(), Date.now());

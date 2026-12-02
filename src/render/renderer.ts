@@ -54,6 +54,7 @@ export class Renderer {
   private causticAt = -1;
   private foodGlow = glowSprite(48, '190,235,110');
   private light = glowSprite(256, '170,230,235');
+  private ember = glowSprite(256, '255,140,110');
   private plankton: { x: number; y: number; r: number; phase: number; speed: number }[];
   private reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -138,7 +139,8 @@ export class Renderer {
     this.drawPlankton(t);
     this.drawRipples(t);
     this.drawFood(world, t);
-    for (const c of world.creatures) this.drawCreature(c, t);
+    const stasisId = world.stasis?.creatureId ?? null;
+    for (const c of world.creatures) this.drawCreature(c, t, c.id === stasisId);
     this.drawSelection(world, t);
   }
 
@@ -241,14 +243,34 @@ export class Renderer {
     }
   }
 
-  private drawCreature(c: Creature, t: number): void {
+  private drawCreature(c: Creature, t: number, frozen: boolean): void {
     const { ctx } = this;
     const r = c.genes.size;
     // Opacité : apparition des nouveau-nés, fondu des morts, vigueur.
     const fade = c.dying !== undefined ? Math.max(0, c.dying / 2) : c.appear;
     const alpha = fade * (0.6 + 0.4 * c.energy);
     if (alpha <= 0.01) return;
-    const wiggle = this.reducedMotion ? 0 : Math.sin(t * (5 + c.genes.speed / 18) + c.id * 1.7);
+    const wiggle = this.reducedMotion || frozen ? 0 : Math.sin(t * (5 + c.genes.speed / 18) + c.id * 1.7);
+    // Signes des talents visibles : silhouette, yeux, liseré, étincelles.
+    const has = (id: string) => c.talents.includes(id as never);
+    const bodyH = has('glouton') ? 1.14 : has('frugal') ? 0.88 : 1;
+    const eyeScale = has('lynx') ? 1.5 : 1;
+
+    if (frozen) {
+      // Grand Silence : lueur braise qui respire, et cocon autour du survivant.
+      const pulse = 1 + 0.12 * Math.sin(t * 1.6);
+      const size = r * 22 * pulse;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(this.ember, c.x - size / 2, c.y - size / 2, size, size);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 0.5 + 0.2 * Math.sin(t * 1.6);
+      ctx.strokeStyle = 'rgba(255,190,170,0.9)';
+      ctx.lineWidth = (2 * this.view.dpr) / this.view.scale * 1.4;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, r * 2.7 * pulse, r * 2.2 * pulse, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     ctx.save();
     ctx.translate(c.x, c.y);
@@ -272,27 +294,51 @@ export class Renderer {
     ctx.fill();
     // Corps.
     ctx.beginPath();
-    ctx.ellipse(0, 0, r * 1.3, r, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, r * 1.3, r * bodyH, 0, 0, Math.PI * 2);
     ctx.fill();
+    // Liseré chaud ou froid (Thermophile, Cryophile).
+    if (has('thermophile') || has('cryophile')) {
+      ctx.strokeStyle = has('thermophile') ? '#ff9a5a' : '#8fd8ff';
+      ctx.lineWidth = Math.max(1, r * 0.14);
+      ctx.stroke();
+    }
     // Reflet.
     ctx.globalAlpha = alpha * 0.22;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.ellipse(r * 0.1, -r * 0.35, r * 0.85, r * 0.38, 0, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.1, -r * 0.35 * bodyH, r * 0.85, r * 0.38, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Yeux.
+    // Yeux (plus grands, cerclés d'or, pour l'Œil de lynx).
     ctx.globalAlpha = alpha;
     for (const side of [-1, 1]) {
+      const er = Math.max(1.6, r * 0.22) * eyeScale;
       ctx.fillStyle = '#f4fbfc';
       ctx.beginPath();
-      ctx.arc(r * 0.78, side * r * 0.36, Math.max(1.6, r * 0.22), 0, Math.PI * 2);
+      ctx.arc(r * 0.78, side * r * 0.36, er, 0, Math.PI * 2);
       ctx.fill();
+      if (has('lynx')) {
+        ctx.strokeStyle = '#f2c94c';
+        ctx.lineWidth = Math.max(0.8, r * 0.07);
+        ctx.stroke();
+      }
       ctx.fillStyle = '#0b1d26';
       ctx.beginPath();
-      ctx.arc(r * 0.85, side * r * 0.36, Math.max(0.9, r * 0.11), 0, Math.PI * 2);
+      ctx.arc(r * 0.85, side * r * 0.36, Math.max(0.9, r * 0.11) * eyeScale, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
+
+    // Étincelles autour d'un Fécond.
+    if (has('fecond') && !frozen) {
+      ctx.fillStyle = '#ffd0e6';
+      for (let i = 0; i < 2; i++) {
+        const a = t * 1.8 + c.id + i * Math.PI;
+        ctx.globalAlpha = alpha * (0.5 + 0.4 * Math.sin(t * 3 + i));
+        ctx.beginPath();
+        ctx.arc(c.x + Math.cos(a) * r * 2.1, c.y + Math.sin(a) * r * 2.1, Math.max(1.2, r * 0.16), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.globalAlpha = 1;
   }
 

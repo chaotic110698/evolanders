@@ -256,6 +256,8 @@ export const clampY = (y: number) => Math.max(MARGIN, Math.min(WORLD_H - MARGIN,
 
 /** Avance la simulation de `dt` secondes. Pure : ne touche ni au DOM ni à l'horloge. */
 export function step(world: World, dt: number): void {
+  // Grand Silence : tout est suspendu jusqu'au réveil du survivant.
+  if (world.stasis) return;
   world.time += dt;
   world.generationTime += dt;
   advancePlayer(world, dt);
