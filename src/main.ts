@@ -1,8 +1,11 @@
 import { Renderer } from './render/renderer';
-import { catchUp, type CatchUpReport } from './sim/catchup';
+import { catchUp } from './sim/catchup';
 import { createWorld, step, type World } from './sim/world';
 import { IdbStore } from './storage/idb';
 import { MemoryStore, loadSave, type LoadResult, restoreWorld, serializeWorld, type SaveStore } from './storage/save';
+import { applyAction } from './sim/actions';
+import { absenceText } from './sim/journal';
+import { Hud } from './ui/hud';
 import { showToast } from './ui/toast';
 
 const params = new URLSearchParams(location.search);
@@ -17,16 +20,6 @@ const LOAD_TIMEOUT_MS = 3000;
 const SAVE_EVERY_MS = 10_000;
 /** Au-delà de cet écart entre deux images, on considère que le joueur était absent. */
 const ABSENCE_MS = 30_000;
-
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n > 1 ? many : one}`;
-}
-
-function describeAbsence(r: CatchUpReport): string {
-  if (r.generations === 0) return '';
-  const base = `Pendant votre absence : ${plural(r.generations, 'génération', 'générations')}, population ${r.populationBefore} → ${r.populationAfter}.`;
-  return r.capped ? `${base} L'absence dépasse 24 h : seules les 24 dernières heures sont comptées.` : base;
-}
 
 async function start(): Promise<void> {
   let store: SaveStore;
@@ -50,7 +43,7 @@ async function start(): Promise<void> {
       world = restoreWorld(res.data);
       usedSeed = res.data.seed;
       if (devGeneration > 0) world.generationSeconds = devGeneration;
-      message = describeAbsence(catchUp(world, (Date.now() - res.data.savedAt) / 1000));
+      message = absenceText(catchUp(world, (Date.now() - res.data.savedAt) / 1000));
     } else if (res.status === 'too-new') {
       // On ne touche pas à une sauvegarde d'une version plus récente.
       store = new MemoryStore();
@@ -84,6 +77,19 @@ async function start(): Promise<void> {
       saving = false;
     }
   };
+  const hud = new Hud({
+    act: (action) => {
+      const res = applyAction(w, action);
+      if (res.ok) void save();
+      return res;
+    },
+    markJournalSeen: (id) => {
+      w.journalSeen = id;
+    },
+  });
+  hud.update(w);
+  setInterval(() => hud.update(w), 1000);
+
   setInterval(save, SAVE_EVERY_MS);
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && save());
   window.addEventListener('pagehide', save);
@@ -102,8 +108,9 @@ async function start(): Promise<void> {
     lastWall = wall;
     if (gapMs > ABSENCE_MS) {
       // Onglet resté en arrière-plan ou machine en veille : même rattrapage qu'à l'ouverture.
-      const text = describeAbsence(catchUp(w, gapMs / 1000));
+      const text = absenceText(catchUp(w, gapMs / 1000));
       if (text) showToast(text);
+      hud.update(w);
       acc = 0;
     } else {
       acc += Math.min((now - lastFrame) / 1000, 0.25) * speedFactor;
