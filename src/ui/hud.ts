@@ -1,5 +1,10 @@
 import './hud.css';
-import { MAX_CHARGES, PROTECTION_COST, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
+import { MAX_CHARGES, PROTECTION_COST, environmentFor, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
+import {
+  CELSIUS_PER_UNIT, EXTREME_THRESHOLD, MAX_CELSIUS, MIN_CELSIUS, MILD_THRESHOLD, NEUTRAL_CELSIUS, ZONE_LABELS, formatCelsius,
+  formatExperimentClock, temperatureZone, toCelsius,
+} from '../sim/temperature';
+import { lineagePreview } from '../render/creature-art';
 import { CATASTROPHES, type OptionId } from '../sim/catastrophe';
 import { GENE_DEFS, GENE_NAMES, geneCost, type GeneName } from '../sim/genes';
 import { FAMILY_NAMES, TALENTS, TALENT_IDS, visibleTalents, type Family, type TalentId } from '../sim/talents';
@@ -46,8 +51,17 @@ export function formatDuration(seconds: number): string {
 export class Hud {
   private root = el('div', { id: 'hud' });
   private gen = el('div', { class: 'gen' });
-  private sub = el('div', { class: 'sub' });
   private effects = el('div', { class: 'effects' });
+  private expId = el('span', { class: 'lab-id' });
+  private clock = el('span', { class: 'lab-clock' });
+  private readoutSample = el('dd');
+  private readoutNext = el('dd');
+  private readoutNutrients = el('dd');
+  private thermo = createThermometer();
+  private tempValue = el('div', { class: 'temp-value' });
+  private tempZone = el('div', { class: 'temp-zone' });
+  private tempHint = el('div', { class: 'temp-hint' });
+  private lastTemp = Number.NaN;
   private charges = el('span', { class: 'charges' });
   private info = el('div', { class: 'info' });
   private message = el('div', { class: 'info' });
@@ -80,8 +94,24 @@ export class Hud {
   private lastJournalId = -1;
   private seenAtOpen = 0;
 
-  constructor(private cb: HudCallbacks) {
-    const stats = el('section', { id: 'stats', class: 'panel' }, this.gen, this.sub, this.effects);
+  constructor(private cb: HudCallbacks, options: { experimentId?: string } = {}) {
+    this.expId.textContent = `Expérience n° ${options.experimentId ?? '----'}`;
+    const readouts = el(
+      'dl',
+      { class: 'readouts' },
+      el('dt', {}, 'Échantillon'), this.readoutSample,
+      el('dt', {}, 'Prochaine gén.'), this.readoutNext,
+      el('dt', {}, 'Nutriments'), this.readoutNutrients,
+    );
+    const left = el('div', { class: 'lab-left' }, this.gen, readouts, this.effects);
+    const right = el('div', { class: 'lab-right', title: 'Température de la mare' }, this.thermo.svg, this.tempValue, this.tempZone);
+    const stats = el(
+      'section',
+      { id: 'stats', class: 'panel' },
+      el('div', { class: 'lab-head' }, this.expId, this.clock),
+      el('div', { class: 'lab-body' }, left, right),
+      this.tempHint,
+    );
 
     this.journalBtn.append('Journal', this.journalBadge);
     this.journalBtn.addEventListener('click', () => this.toggleJournal());
@@ -167,7 +197,7 @@ export class Hud {
       this.cb.deselect();
       this.renderCard(this.world);
     });
-    const head = el('header', {}, dot(c.lineage), el('strong', {}, `Créature n° ${c.id}`), el('span', { class: 'sub' }, capitalize(lineageLabel(c.lineage))), close);
+    const head = el('header', {}, lineagePreview(c.lineage, 54, 30), el('strong', {}, `Créature n° ${c.id}`), el('span', { class: 'sub' }, capitalize(lineageLabel(c.lineage))), close);
     this.card.replaceChildren(head);
     if (gone) this.card.append(el('p', { class: 'sub' }, 'Cette créature s\'est éteinte : sa descendance prend le relais.'));
 
@@ -231,7 +261,7 @@ export class Hud {
       const b = el(
         'button',
         { class: 'btn', type: 'button' },
-        dot(lineage),
+        lineagePreview(lineage, 46, 26),
         `Lignée ${lineageColorName(lineage)}`,
         el('span', { class: 'count' }, `${n}`),
       );
@@ -334,6 +364,26 @@ export class Hud {
       format: (v) => String(Math.round(v)),
       height: 170,
     });
+  }
+
+  /** Thermomètre : le mercure suit la température ; la couleur et la zone aident à se repérer. */
+  private updateThermometer(temperature: number): void {
+    if (temperature === this.lastTemp) return;
+    const trend = Number.isNaN(this.lastTemp) ? 0 : temperature - this.lastTemp;
+    this.lastTemp = temperature;
+    const c = toCelsius(temperature);
+    const k = Math.max(0.03, (c - MIN_CELSIUS) / (MAX_CELSIUS - MIN_CELSIUS));
+    this.thermo.mercury.style.transform = `scaleY(${k})`;
+    const color = mercuryColor(k);
+    this.thermo.mercury.style.fill = color;
+    this.thermo.bulb.style.fill = color;
+    this.tempValue.textContent = formatCelsius(c);
+    const zone = temperatureZone(temperature);
+    const info = ZONE_LABELS[zone];
+    this.tempZone.textContent = info.name;
+    this.tempZone.dataset.zone = zone;
+    this.tempHint.textContent = zone === 'tempere' ? '' : `${info.effect}${trend !== 0 ? (trend > 0 ? ' La température monte.' : ' La température baisse.') : ''}`;
+    this.tempHint.style.display = zone === 'tempere' ? 'none' : '';
   }
 
   private toggleCodex(force?: boolean): void {
@@ -455,7 +505,13 @@ export class Hud {
     this.world = world;
     const living = livingCreatures(world).length;
     this.gen.textContent = `Génération ${world.generation}`;
-    this.sub.textContent = `${living} ${living > 1 ? 'créatures' : 'créature'} · prochaine dans ${formatDuration(world.generationSeconds - world.generationTime)}`;
+    this.clock.textContent = formatExperimentClock(world.time);
+    this.readoutSample.textContent = `${living} ${living > 1 ? 'individus' : 'individu'}`;
+    this.readoutNext.textContent = world.stasis ? 'suspendue' : formatDuration(world.generationSeconds - world.generationTime);
+    const nutrients = environmentFor(world).foodSupply / world.env.foodSupply;
+    this.readoutNutrients.textContent = `${Math.round(nutrients * 100)} %`;
+    this.readoutNutrients.className = nutrients > 1.005 ? 'up' : nutrients < 0.995 ? 'down' : '';
+    this.updateThermometer(world.effects.temperature);
 
     const e = world.effects;
     const lines: string[] = [];
@@ -497,6 +553,52 @@ export class Hud {
   }
 }
 
+/** Couleur du mercure : bleu quand il fait froid, vert à la température de confort, rouge quand il fait chaud. */
+function mercuryColor(k: number): string {
+  const hue = 215 - 215 * k * 0.97;
+  return `hsl(${Math.round(hue)} 75% 55%)`;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+  return e;
+}
+
+/** Thermomètre de laboratoire : tube gradué de 12 à 28 °C, zones de confort et d'extrême teintées. */
+function createThermometer(): { svg: SVGSVGElement; mercury: SVGElement; bulb: SVGElement } {
+  const top = 8;
+  const bottom = 112;
+  const y = (c: number) => bottom - ((c - MIN_CELSIUS) / (MAX_CELSIUS - MIN_CELSIUS)) * (bottom - top);
+  const svg = svgEl('svg', { viewBox: '0 0 58 150', width: 58, height: 150, role: 'img', 'aria-label': 'Thermomètre de la mare' }) as SVGSVGElement;
+  svg.classList.add('thermo');
+  const band = (c1: number, c2: number, cls: string) =>
+    svg.append(svgEl('rect', { x: 15, y: y(c2), width: 20, height: y(c1) - y(c2), class: `band ${cls}` }));
+  const cold = NEUTRAL_CELSIUS - EXTREME_THRESHOLD * CELSIUS_PER_UNIT;
+  const hot = NEUTRAL_CELSIUS + EXTREME_THRESHOLD * CELSIUS_PER_UNIT;
+  const mildLow = NEUTRAL_CELSIUS - MILD_THRESHOLD * CELSIUS_PER_UNIT;
+  const mildHigh = NEUTRAL_CELSIUS + MILD_THRESHOLD * CELSIUS_PER_UNIT;
+  band(MIN_CELSIUS, cold, 'cold');
+  band(mildLow, mildHigh, 'calm');
+  band(hot, MAX_CELSIUS, 'hot');
+  svg.append(svgEl('rect', { x: 20, y: top, width: 10, height: bottom - top + 6, rx: 5, class: 'tube' }));
+  const mercury = svgEl('rect', { x: 22.5, y: top, width: 5, height: bottom - top + 12, rx: 2.5, class: 'mercury' });
+  svg.append(mercury);
+  const bulb = svgEl('circle', { cx: 25, cy: 124, r: 13, class: 'bulb' });
+  svg.append(bulb);
+  for (let c = MIN_CELSIUS; c <= MAX_CELSIUS; c += 2) {
+    const major = (c - MIN_CELSIUS) % 4 === 0;
+    svg.append(svgEl('line', { x1: 32, x2: major ? 39 : 36, y1: y(c), y2: y(c), class: major ? 'tick major' : 'tick' }));
+    if (major) {
+      const t = svgEl('text', { x: 42, y: y(c) + 3, class: 'tick-label' });
+      t.textContent = String(c);
+      svg.append(t);
+    }
+  }
+  return { svg, mercury, bulb };
+}
+
 const FAMILY_COLORS: Record<Family, string> = {
   survie: '#0aac23',
   metabolisme: '#d28e05',
@@ -517,12 +619,6 @@ function talentChip(id: TalentId): HTMLSpanElement {
   const chip = el('span', { class: 'chip-t', title: `${t.effect} ${t.drawback}` });
   chip.append(familyDot(t.family), t.name);
   return chip;
-}
-
-function dot(lineage: number): HTMLSpanElement {
-  const d = el('span', { class: 'dot' });
-  d.style.background = lineageColor(lineage);
-  return d;
 }
 
 function renderTable(entries: readonly DetailedEntry[]): HTMLElement {

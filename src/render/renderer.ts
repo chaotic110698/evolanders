@@ -1,5 +1,7 @@
 import { Rng } from '../core/rng';
 import { lineageColor } from '../sim/lineage';
+import { appearanceFor } from './appearance';
+import { drawCreatureShape } from './creature-art';
 import type { Creature } from '../sim/types';
 import { FOOD_RADIUS, WORLD_H, WORLD_W, type World } from '../sim/world';
 import { computeView, effectiveDpr, pickCreature, type View } from './view';
@@ -55,6 +57,11 @@ export class Renderer {
   private foodGlow = glowSprite(48, '190,235,110');
   private light = glowSprite(256, '170,230,235');
   private ember = glowSprite(256, '255,140,110');
+  private lightWarm = glowSprite(256, '255,185,120');
+  private lightCold = glowSprite(256, '140,200,255');
+  /** Température affichée, qui suit la vraie avec un peu d'inertie (l'eau ne change pas de couleur d'un coup). */
+  private shownTemp = 0;
+  private lastDrawT = 0;
   private plankton: { x: number; y: number; r: number; phase: number; speed: number }[];
   private reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
@@ -126,6 +133,9 @@ export class Renderer {
   draw(world: World, nowMs: number): void {
     const t = nowMs / 1000;
     const { ctx, view } = this;
+    const dt = Math.min(0.5, Math.max(0, t - this.lastDrawT));
+    this.lastDrawT = t;
+    this.shownTemp += (world.effects.temperature - this.shownTemp) * Math.min(1, dt * 1.5);
     this.trackChanges(world, t);
 
     // Fond : eau profonde, plus claire vers la surface.
@@ -142,6 +152,7 @@ export class Renderer {
     const stasisId = world.stasis?.creatureId ?? null;
     for (const c of world.creatures) this.drawCreature(c, t, c.id === stasisId);
     this.drawSelection(world, t);
+    this.drawGraticule();
   }
 
   /** Déduit les effets des changements d'état : nourriture disparue = mangée, id inconnu = naissance. */
@@ -181,13 +192,29 @@ export class Renderer {
       g.clearRect(0, 0, layer.width, layer.height);
       g.setTransform(this.view.scale * k, 0, 0, this.view.scale * k, this.view.offX * k, this.view.offY * k);
       g.globalCompositeOperation = 'lighter';
+      // Voile de couleur selon la température : ambre quand l'eau chauffe, bleuté quand elle refroidit.
+      const heat = Math.abs(this.shownTemp);
+      const warm = this.shownTemp > 0;
+      if (heat > 0.03) {
+        g.globalAlpha = 0.16 * heat;
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.fillStyle = warm ? 'rgb(255,150,70)' : 'rgb(70,140,255)';
+        g.fillRect(0, 0, layer.width, layer.height);
+        g.setTransform(this.view.scale * k, 0, 0, this.view.scale * k, this.view.offX * k, this.view.offY * k);
+      }
       const drift = this.reducedMotion ? 0 : 1;
       for (let i = 0; i < CAUSTICS; i++) {
         const x = ((i + 0.5) / CAUSTICS) * WORLD_W + Math.sin(t * 0.06 * drift + i * 1.9) * 160;
         const y = WORLD_H * (0.2 + 0.6 * ((i * 0.37) % 1)) + Math.cos(t * 0.045 * drift + i) * 90;
         const size = 520 + 120 * Math.sin(t * 0.08 * drift + i * 2.3);
-        g.globalAlpha = 0.05 + 0.025 * Math.sin(t * 0.2 * drift + i);
+        const a = 0.05 + 0.025 * Math.sin(t * 0.2 * drift + i);
+        const mix = Math.min(1, heat * 1.4);
+        g.globalAlpha = a * (1 - mix);
         g.drawImage(this.light, x - size / 2, y - size / 2, size, size);
+        if (mix > 0.02) {
+          g.globalAlpha = a * mix * 1.6;
+          g.drawImage(warm ? this.lightWarm : this.lightCold, x - size / 2, y - size / 2, size, size);
+        }
       }
     }
     const { ctx } = this;
@@ -251,10 +278,7 @@ export class Renderer {
     const alpha = fade * (0.6 + 0.4 * c.energy);
     if (alpha <= 0.01) return;
     const wiggle = this.reducedMotion || frozen ? 0 : Math.sin(t * (5 + c.genes.speed / 18) + c.id * 1.7);
-    // Signes des talents visibles : silhouette, yeux, liseré, étincelles.
     const has = (id: string) => c.talents.includes(id as never);
-    const bodyH = has('glouton') ? 1.14 : has('frugal') ? 0.88 : 1;
-    const eyeScale = has('lynx') ? 1.5 : 1;
 
     if (frozen) {
       // Grand Silence : lueur braise qui respire, et cocon autour du survivant.
@@ -280,52 +304,21 @@ export class Renderer {
     ctx.globalAlpha = alpha * 0.22;
     ctx.fillStyle = '#02080c';
     ctx.beginPath();
-    ctx.ellipse(r * 0.25, r * 0.55, r * 1.25, r * 0.85, 0, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.25, r * 0.55, r * 1.45, r * 0.9, 0, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = lineageColor(c.lineage);
-    // Queue qui ondule.
-    ctx.beginPath();
-    ctx.moveTo(-r * 0.9, 0);
-    ctx.quadraticCurveTo(-r * 1.8, wiggle * r * 0.55, -r * 2.3, wiggle * r * 0.9 + r * 0.45);
-    ctx.quadraticCurveTo(-r * 1.9, wiggle * r * 0.4, -r * 2.3, wiggle * r * 0.9 - r * 0.45);
-    ctx.quadraticCurveTo(-r * 1.8, wiggle * r * 0.35, -r * 0.9, 0);
-    ctx.fill();
-    // Corps.
-    ctx.beginPath();
-    ctx.ellipse(0, 0, r * 1.3, r * bodyH, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Liseré chaud ou froid (Thermophile, Cryophile).
-    if (has('thermophile') || has('cryophile')) {
-      ctx.strokeStyle = has('thermophile') ? '#ff9a5a' : '#8fd8ff';
-      ctx.lineWidth = Math.max(1, r * 0.14);
-      ctx.stroke();
-    }
-    // Reflet.
-    ctx.globalAlpha = alpha * 0.22;
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.ellipse(r * 0.1, -r * 0.35 * bodyH, r * 0.85, r * 0.38, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Yeux (plus grands, cerclés d'or, pour l'Œil de lynx).
-    ctx.globalAlpha = alpha;
-    for (const side of [-1, 1]) {
-      const er = Math.max(1.6, r * 0.22) * eyeScale;
-      ctx.fillStyle = '#f4fbfc';
-      ctx.beginPath();
-      ctx.arc(r * 0.78, side * r * 0.36, er, 0, Math.PI * 2);
-      ctx.fill();
-      if (has('lynx')) {
-        ctx.strokeStyle = '#f2c94c';
-        ctx.lineWidth = Math.max(0.8, r * 0.07);
-        ctx.stroke();
-      }
-      ctx.fillStyle = '#0b1d26';
-      ctx.beginPath();
-      ctx.arc(r * 0.85, side * r * 0.36, Math.max(0.9, r * 0.11) * eyeScale, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    drawCreatureShape(ctx, {
+      appearance: appearanceFor(c.lineage),
+      r,
+      color: lineageColor(c.lineage),
+      wiggle,
+      phase: frozen || this.reducedMotion ? 0 : t * (4 + c.genes.speed / 25) + c.id,
+      glouton: has('glouton'),
+      frugal: has('frugal'),
+      lynx: has('lynx'),
+      rim: has('thermophile') ? '#ff9a5a' : has('cryophile') ? '#8fd8ff' : undefined,
+    });
     ctx.restore();
 
     // Étincelles autour d'un Fécond.
@@ -340,6 +333,63 @@ export class Renderer {
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Graduation de laboratoire sur les bords et échelle : donne la sensation d'observer un échantillon.
+   * 1 mm = 200 unités de la mare ; les créatures mesurent donc de 0,04 à 0,2 mm.
+   */
+  private drawGraticule(): void {
+    const { ctx, view } = this;
+    const d = view.dpr;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = Math.max(1, d * 0.8);
+    const step = 24 * d;
+    for (const major of [false, true]) {
+      ctx.strokeStyle = major ? 'rgba(200,235,240,0.22)' : 'rgba(200,235,240,0.11)';
+      ctx.beginPath();
+      const len = (major ? 9 : 4) * d;
+      let i = 0;
+      for (let x = step; x < W; x += step, i++) {
+        if ((i + 1) % 5 === 0 !== major) continue;
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, len);
+        ctx.moveTo(x, H);
+        ctx.lineTo(x, H - len);
+      }
+      i = 0;
+      for (let y = step; y < H; y += step, i++) {
+        if ((i + 1) % 5 === 0 !== major) continue;
+        ctx.moveTo(0, y);
+        ctx.lineTo(len, y);
+        ctx.moveTo(W, y);
+        ctx.lineTo(W - len, y);
+      }
+      ctx.stroke();
+    }
+    // Échelle : la plus grande barre qui tient dans 150 pixels CSS.
+    const options: [number, string][] = [[200, '1 mm'], [100, '0,5 mm'], [40, '0,2 mm']];
+    const pick = options.find(([units]) => (units * view.scale) / d <= 150) ?? options[options.length - 1]!;
+    const len = pick[0] * view.scale;
+    const x0 = 16 * d;
+    const y0 = H - 22 * d;
+    ctx.strokeStyle = 'rgba(220,240,245,0.55)';
+    ctx.lineWidth = Math.max(1.2, d * 1.2);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x0 + len, y0);
+    ctx.moveTo(x0, y0 - 4 * d);
+    ctx.lineTo(x0, y0 + 4 * d);
+    ctx.moveTo(x0 + len, y0 - 4 * d);
+    ctx.lineTo(x0 + len, y0 + 4 * d);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(220,240,245,0.6)';
+    ctx.font = `${10 * d}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.fillText(pick[1], x0, y0 - 8 * d);
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.offX, view.offY);
   }
 
   private drawSelection(world: World, t: number): void {
