@@ -1,17 +1,67 @@
+import { Rng } from '../core/rng';
 import { lineageColor } from '../sim/lineage';
+import type { Creature } from '../sim/types';
 import { FOOD_RADIUS, WORLD_H, WORLD_W, type World } from '../sim/world';
+import { computeView, pickCreature, type View } from './view';
 
-/** Dessine la mare plein écran (le monde est mis à l'échelle pour couvrir le canvas). */
+interface Ripple {
+  x: number;
+  y: number;
+  born: number;
+  color: string;
+  max: number;
+  life: number;
+}
+
+const RIPPLE_LIFE = 1.1;
+const PLANKTON = 46;
+const CAUSTICS = 7;
+
+/** Sprite d'un halo doux, dessiné une fois et réutilisé (bien moins cher qu'un dégradé par élément). */
+function glowSprite(size: number, rgb: string): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, `rgba(${rgb},1)`);
+  grad.addColorStop(0.35, `rgba(${rgb},0.35)`);
+  grad.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+
+/**
+ * Dessine la mare plein écran. Ne modifie jamais la simulation : les effets (ondulations,
+ * naissances, plancton) sont déduits des changements d'état et n'utilisent qu'un PRNG
+ * cosmétique à part.
+ */
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
-  private scale = 1;
-  private offX = 0;
-  private offY = 0;
+  private view: View = { scale: 1, offX: 0, offY: 0, dpr: 1 };
+  private selectedId: number | null = null;
+
+  private ripples: Ripple[] = [];
+  private prevFood = new Map<number, { x: number; y: number }>();
+  private seenCreatures = new Set<number>();
+  private firstFrame = true;
+  private foodGlow = glowSprite(48, '190,235,110');
+  private light = glowSprite(256, '170,230,235');
+  private plankton: { x: number; y: number; r: number; phase: number; speed: number }[];
+  private reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D indisponible');
     this.ctx = ctx;
+    const rng = new Rng(20240601);
+    this.plankton = Array.from({ length: PLANKTON }, () => ({
+      x: rng.range(0, WORLD_W),
+      y: rng.range(0, WORLD_H),
+      r: rng.range(1, 2.6),
+      phase: rng.range(0, Math.PI * 2),
+      speed: rng.range(0.15, 0.5),
+    }));
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -22,48 +72,209 @@ export class Renderer {
     const h = window.innerHeight;
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
-    // Plein écran : on « couvre » en gardant les proportions.
-    this.scale = Math.max(w / WORLD_W, h / WORLD_H) * dpr;
-    this.offX = (this.canvas.width - WORLD_W * this.scale) / 2;
-    this.offY = (this.canvas.height - WORLD_H * this.scale) / 2;
+    this.view = computeView(w, h, dpr);
   }
 
-  draw(world: World): void {
-    const { ctx } = this;
+  setSelected(id: number | null): void {
+    this.selectedId = id;
+  }
+
+  /** Créature sous un point de l'écran (coordonnées de l'événement pointeur). */
+  pick(world: World, clientX: number, clientY: number): Creature | null {
+    const r = this.canvas.getBoundingClientRect();
+    return pickCreature(world.creatures, this.view, clientX - r.left, clientY - r.top);
+  }
+
+  draw(world: World, nowMs: number): void {
+    const t = nowMs / 1000;
+    const { ctx, view } = this;
+    this.trackChanges(world, t);
+
+    // Fond : eau profonde, plus claire vers la surface.
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
     const g = ctx.createLinearGradient(0, 0, 0, this.canvas.height);
-    g.addColorStop(0, '#12404f');
-    g.addColorStop(1, '#0a2530');
+    g.addColorStop(0, '#14495a');
+    g.addColorStop(0.55, '#0e3544');
+    g.addColorStop(1, '#091f29');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    ctx.setTransform(this.scale, 0, 0, this.scale, this.offX, this.offY);
+    ctx.setTransform(view.scale, 0, 0, view.scale, view.offX, view.offY);
+    this.drawCaustics(t);
+    this.drawPlankton(t);
+    this.drawRipples(t);
+    this.drawFood(world, t);
+    for (const c of world.creatures) this.drawCreature(c, t);
+    this.drawSelection(world, t);
 
-    ctx.fillStyle = '#b6e36b';
-    for (const f of world.food) {
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, FOOD_RADIUS, 0, Math.PI * 2);
-      ctx.fill();
+    // Vignette : assombrit les bords pour ramener l'œil vers le centre.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const v = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.6);
+    v.addColorStop(0, 'rgba(3,12,18,0)');
+    v.addColorStop(1, 'rgba(3,12,18,0.45)');
+    ctx.fillStyle = v;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  /** Déduit les effets des changements d'état : nourriture disparue = mangée, id inconnu = naissance. */
+  private trackChanges(world: World, t: number): void {
+    const food = new Map(world.food.map((f) => [f.id, { x: f.x, y: f.y }]));
+    if (!this.firstFrame) {
+      let eaten = 0;
+      for (const [id, p] of this.prevFood) {
+        if (!food.has(id) && eaten++ < 12) this.ripples.push({ x: p.x, y: p.y, born: t, color: '190,235,110', max: 26, life: RIPPLE_LIFE });
+      }
+      for (const c of world.creatures) {
+        // Un nouveau-né qui apparaît progressivement ; pas d'effet pour un monde recréé d'un coup.
+        if (!this.seenCreatures.has(c.id) && c.appear < 1 && c.dying === undefined) {
+          this.ripples.push({ x: c.x, y: c.y, born: t, color: '255,255,255', max: c.genes.size * 4, life: RIPPLE_LIFE * 1.6 });
+        }
+      }
     }
+    this.prevFood = food;
+    this.seenCreatures = new Set(world.creatures.map((c) => c.id));
+    this.firstFrame = false;
+    this.ripples = this.ripples.filter((r) => t - r.born < r.life).slice(-60);
+  }
 
-    for (const c of world.creatures) {
-      // Opacité : apparition des nouveau-nés, fondu des morts, vigueur.
-      const fade = c.dying !== undefined ? Math.max(0, c.dying / 2) : c.appear;
-      ctx.globalAlpha = fade * (0.55 + 0.45 * c.energy);
-      ctx.fillStyle = lineageColor(c.lineage);
+  private drawCaustics(t: number): void {
+    const { ctx } = this;
+    ctx.globalCompositeOperation = 'lighter';
+    const drift = this.reducedMotion ? 0 : 1;
+    for (let i = 0; i < CAUSTICS; i++) {
+      const x = ((i + 0.5) / CAUSTICS) * WORLD_W + Math.sin(t * 0.06 * drift + i * 1.9) * 160;
+      const y = WORLD_H * (0.2 + 0.6 * ((i * 0.37) % 1)) + Math.cos(t * 0.045 * drift + i) * 90;
+      const s = 520 + 120 * Math.sin(t * 0.08 * drift + i * 2.3);
+      ctx.globalAlpha = 0.05 + 0.025 * Math.sin(t * 0.2 * drift + i);
+      ctx.drawImage(this.light, x - s / 2, y - s / 2, s, s);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  private drawPlankton(t: number): void {
+    const { ctx } = this;
+    ctx.fillStyle = '#cfeff2';
+    const move = this.reducedMotion ? 0 : 1;
+    for (const p of this.plankton) {
+      const x = (p.x + Math.sin(t * p.speed * 0.4 * move + p.phase) * 30 + t * p.speed * 2 * move) % WORLD_W;
+      const y = p.y + Math.cos(t * p.speed * 0.5 * move + p.phase) * 22;
+      ctx.globalAlpha = 0.12 + 0.08 * Math.sin(t * 0.6 + p.phase);
       ctx.beginPath();
-      ctx.ellipse(c.x, c.y, c.genes.size * 1.3, c.genes.size, c.angle, 0, Math.PI * 2);
-      ctx.fill();
-      // Petit œil vers l'avant.
-      ctx.fillStyle = '#0b1d26';
-      ctx.beginPath();
-      ctx.arc(
-        c.x + Math.cos(c.angle) * c.genes.size * 0.8,
-        c.y + Math.sin(c.angle) * c.genes.size * 0.8,
-        Math.max(1.5, c.genes.size * 0.18), 0, Math.PI * 2,
-      );
+      ctx.arc(x, y, p.r, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+  }
+
+  private drawRipples(t: number): void {
+    const { ctx, view } = this;
+    ctx.lineWidth = 1.5 * (view.dpr / view.scale) * 1.4;
+    for (const r of this.ripples) {
+      const k = (t - r.born) / r.life;
+      ctx.globalAlpha = (1 - k) * 0.55;
+      ctx.strokeStyle = `rgb(${r.color})`;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 4 + r.max * Math.sqrt(k), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private drawFood(world: World, t: number): void {
+    const { ctx } = this;
+    const bob = this.reducedMotion ? 0 : 1;
+    for (const f of world.food) {
+      const pulse = 1 + 0.18 * Math.sin(t * 2 + f.id) * bob;
+      const gs = FOOD_RADIUS * 6 * pulse;
+      ctx.globalAlpha = 0.55;
+      ctx.drawImage(this.foodGlow, f.x - gs / 2, f.y - gs / 2, gs, gs);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#d7f59a';
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, FOOD_RADIUS * 0.8 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private drawCreature(c: Creature, t: number): void {
+    const { ctx } = this;
+    const r = c.genes.size;
+    // Opacité : apparition des nouveau-nés, fondu des morts, vigueur.
+    const fade = c.dying !== undefined ? Math.max(0, c.dying / 2) : c.appear;
+    const alpha = fade * (0.6 + 0.4 * c.energy);
+    if (alpha <= 0.01) return;
+    const wiggle = this.reducedMotion ? 0 : Math.sin(t * (5 + c.genes.speed / 18) + c.id * 1.7);
+
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(c.angle);
+
+    // Ombre portée sur le fond.
+    ctx.globalAlpha = alpha * 0.22;
+    ctx.fillStyle = '#02080c';
+    ctx.beginPath();
+    ctx.ellipse(r * 0.25, r * 0.55, r * 1.25, r * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = lineageColor(c.lineage);
+    // Queue qui ondule.
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.9, 0);
+    ctx.quadraticCurveTo(-r * 1.8, wiggle * r * 0.55, -r * 2.3, wiggle * r * 0.9 + r * 0.45);
+    ctx.quadraticCurveTo(-r * 1.9, wiggle * r * 0.4, -r * 2.3, wiggle * r * 0.9 - r * 0.45);
+    ctx.quadraticCurveTo(-r * 1.8, wiggle * r * 0.35, -r * 0.9, 0);
+    ctx.fill();
+    // Corps.
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.3, r, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Reflet.
+    ctx.globalAlpha = alpha * 0.22;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(r * 0.1, -r * 0.35, r * 0.85, r * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Yeux.
+    ctx.globalAlpha = alpha;
+    for (const side of [-1, 1]) {
+      ctx.fillStyle = '#f4fbfc';
+      ctx.beginPath();
+      ctx.arc(r * 0.78, side * r * 0.36, Math.max(1.6, r * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0b1d26';
+      ctx.beginPath();
+      ctx.arc(r * 0.85, side * r * 0.36, Math.max(0.9, r * 0.11), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  private drawSelection(world: World, t: number): void {
+    if (this.selectedId === null) return;
+    const c = world.creatures.find((x) => x.id === this.selectedId);
+    if (!c) return;
+    const { ctx, view } = this;
+    const px = view.dpr / view.scale;
+    // Portée de vision.
+    ctx.lineWidth = px;
+    ctx.setLineDash([6 * px * 2, 8 * px * 2]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, c.genes.vision, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Anneau de sélection.
+    ctx.lineWidth = 2 * px * 1.4;
+    ctx.strokeStyle = `rgba(255,255,255,${0.7 + 0.2 * Math.sin(t * 4)})`;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, c.genes.size * 1.9 + 4, 0, Math.PI * 2);
+    ctx.stroke();
   }
 }
