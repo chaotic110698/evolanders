@@ -15,13 +15,22 @@ export interface Environment {
   maxPopulation: number;
   /** Plancher anti-extinction : en dessous, les meilleurs sont clonés. */
   minPopulation: number;
+  /** -1 (froid) … +1 (chaud) ; 0 = neutre. */
+  temperature: number;
+  /** Lignée protégée par le joueur, ou null. */
+  protectedLineage: number | null;
 }
 
 export const DEFAULT_ENV: Environment = {
   foodSupply: 130,
   maxPopulation: 120,
   minPopulation: 8,
+  temperature: 0,
+  protectedLineage: null,
 };
+
+/** Surplus minimal garanti à un individu d'une lignée protégée (≈ 0,7 descendant attendu). */
+export const PROTECTION_SURPLUS = 0.7;
 
 /** Énergie nécessaire pour produire un descendant. */
 export const BIRTH_COST = 1;
@@ -78,8 +87,9 @@ export function resolveGeneration(pop: readonly Individual[], env: Environment, 
   pop.forEach((p, i) => {
     const share = (env.foodSupply * (weights[i] ?? 0)) / totalWeight;
     const luck = Math.max(0, 1 + INTAKE_NOISE * rng.gaussian());
-    const intake = Math.min(share, intakeCap(p.genes)) * luck;
-    const cost = geneCost(p.genes);
+    const cost = geneCost(p.genes, env.temperature);
+    let intake = Math.min(share, intakeCap(p.genes)) * luck;
+    if (p.lineage === env.protectedLineage) intake = Math.max(intake, cost + PROTECTION_SURPLUS * BIRTH_COST);
     const surplus = intake - cost;
     let children = 0;
     if (surplus > 0) {
@@ -100,6 +110,15 @@ export function resolveGeneration(pop: readonly Individual[], env: Environment, 
       [a[i], a[j]] = [a[j]!, a[i]!];
     }
     offspring = a.slice(0, env.maxPopulation);
+  }
+
+  // Une lignée protégée ne s'éteint pas pendant la protection : au moins un descendant.
+  if (env.protectedLineage !== null && !offspring.some((o) => o.lineage === env.protectedLineage)) {
+    const members = pop.filter((p) => p.lineage === env.protectedLineage);
+    if (members.length > 0) {
+      const parent = members[rng.int(members.length)]!;
+      offspring.push({ parentId: parent.id, lineage: parent.lineage, genes: inheritGenes(parent.genes, rng) });
+    }
   }
 
   // Plancher : on clone les mieux nourris (par surplus) avec mutation.

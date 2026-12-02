@@ -56,11 +56,16 @@ export function inheritGenes(parent: Genes, rng: Rng): Genes {
 
 /**
  * Coût métabolique d'un génome (énergie par génération).
- * Vitesse au carré, taille au cube, vision au carré ; vaut 1 pour le génome de référence.
+ * Vitesse au carré, taille au cube, vision au carré ; vaut 1 pour le génome de référence
+ * à température neutre.
  */
-export function geneCost(g: Genes): number {
+export function geneCost(g: Genes, temperature = 0): number {
   const s = g.speed / GENE_DEFS.speed.ref;
   const z = g.size / GENE_DEFS.size.ref;
   const v = g.vision / GENE_DEFS.vision.ref;
-  return 0.3 * s * s + 0.3 * z * z * z + 0.4 * v * v;
+  // Température (-1 froid … +1 chaud) : la chaleur pénalise les grands corps,
+  // le froid pénalise la vitesse (se déplacer coûte plus cher).
+  const sizeFactor = 1 + 0.5 * temperature;
+  const speedFactor = 1 - 0.5 * temperature;
+  return 0.3 * speedFactor * s * s + 0.3 * sizeFactor * z * z * z + 0.4 * v * v;
 }
