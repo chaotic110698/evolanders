@@ -17,7 +17,7 @@ export interface CatastropheOption {
   label: string;
   hint: string;
   /** Nombre d'actions dépensées. */
-  cost: 0 | 1;
+  cost: number;
 }
 
 export interface CatastropheDef {
@@ -31,6 +31,8 @@ export const CATASTROPHE_MIN_GAP = 12;
 /** Chance par génération (une fois l'écart minimal écoulé) : environ une tous les 1,5 jour. */
 export const CATASTROPHE_CHANCE = 1 / 20;
 
+/** Se préparer à une catastrophe coûte une génération entière de recharge (la moitié du stock). */
+export const PREPARE_COST = 6;
 export const DROUGHT_GENERATIONS = 3;
 export const EPIDEMIC_GENERATIONS = 2;
 
@@ -40,7 +42,7 @@ export const CATASTROPHES: Record<CatastropheKind, CatastropheDef> = {
     announce: 'La mare commence à s\'assécher : la nourriture va se raréfier.',
     options: [
       { id: 'endure', label: 'Laisser faire', hint: 'Nourriture réduite de 60 % pendant 3 générations.', cost: 0 },
-      { id: 'prepare', label: 'Creuser des réserves', hint: 'Nourriture réduite de 30 % seulement.', cost: 1 },
+      { id: 'prepare', label: 'Creuser des réserves', hint: 'Nourriture réduite de 30 % seulement.', cost: PREPARE_COST },
     ],
   },
   heatwave: {
@@ -48,7 +50,7 @@ export const CATASTROPHES: Record<CatastropheKind, CatastropheDef> = {
     announce: 'Une chaleur écrasante s\'annonce : les grands corps vont souffrir.',
     options: [
       { id: 'endure', label: 'Laisser faire', hint: 'Chaleur extrême.', cost: 0 },
-      { id: 'prepare', label: 'Ombrager la mare', hint: 'Chaleur atténuée de moitié.', cost: 1 },
+      { id: 'prepare', label: 'Ombrager la mare', hint: 'Chaleur atténuée de moitié.', cost: PREPARE_COST },
     ],
   },
   coldsnap: {
@@ -56,7 +58,7 @@ export const CATASTROPHES: Record<CatastropheKind, CatastropheDef> = {
     announce: 'Un froid vif s\'annonce : se déplacer va coûter bien plus cher.',
     options: [
       { id: 'endure', label: 'Laisser faire', hint: 'Froid extrême.', cost: 0 },
-      { id: 'prepare', label: 'Abriter la mare', hint: 'Froid atténué de moitié.', cost: 1 },
+      { id: 'prepare', label: 'Abriter la mare', hint: 'Froid atténué de moitié.', cost: PREPARE_COST },
     ],
   },
   epidemic: {
@@ -64,7 +66,7 @@ export const CATASTROPHES: Record<CatastropheKind, CatastropheDef> = {
     announce: 'Une maladie circule : de nombreux nouveau-nés sont menacés, les plus gros résistent mieux.',
     options: [
       { id: 'endure', label: 'Laisser faire', hint: 'Forte mortalité des nouveau-nés pendant 2 générations.', cost: 0 },
-      { id: 'prepare', label: 'Mettre en quarantaine', hint: 'Mortalité divisée par 2,5.', cost: 1 },
+      { id: 'prepare', label: 'Mettre en quarantaine', hint: 'Mortalité divisée par 2,5.', cost: PREPARE_COST },
     ],
   },
 };
@@ -98,7 +100,7 @@ export function decideCatastrophe(world: World, option: OptionId): ActionResult 
   const chosen = def.options.find((o) => o.id === option);
   if (!chosen) return { ok: false, reason: 'Choix inconnu.' };
   if (chosen.cost > 0 && world.player.charges < chosen.cost) {
-    return { ok: false, reason: 'Il vous faut une action disponible pour cette option.' };
+    return { ok: false, reason: `Il vous faut ${chosen.cost} actions pour cette option (vous en avez ${world.player.charges}).` };
   }
 
   const e = world.effects;

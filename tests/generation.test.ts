@@ -4,7 +4,7 @@ import { GENE_DEFS, GENE_NAMES, founderGenes, geneCost } from '../src/sim/genes'
 import { DEFAULT_ENV, MAX_CHILDREN, resolveGeneration, type Individual } from '../src/sim/generation';
 
 function founders(rng: Rng, n: number): Individual[] {
-  return Array.from({ length: n }, (_, i) => ({ id: i, lineage: i % 6, genes: founderGenes(rng) }));
+  return Array.from({ length: n }, (_, i) => ({ id: i, lineage: i % 6, genes: founderGenes(rng), talents: [], talentAges: [] }));
 }
 
 function evolve(seed: number, generations: number, env = DEFAULT_ENV) {
@@ -16,7 +16,7 @@ function evolve(seed: number, generations: number, env = DEFAULT_ENV) {
   for (let g = 0; g < generations; g++) {
     const r = resolveGeneration(pop, env, rng);
     if (r.rescued) rescues++;
-    pop = r.offspring.map((o) => ({ id: id++, lineage: o.lineage, genes: o.genes }));
+    pop = r.offspring.map((o) => ({ id: id++, lineage: o.lineage, genes: o.genes, talents: o.talents, talentAges: o.talentAges }));
     sizes.push(pop.length);
   }
   return { pop, sizes, rescues };
@@ -56,7 +56,7 @@ describe('résolveur de génération', () => {
 
   it('un individu trop coûteux ne se reproduit pas', () => {
     const rng = new Rng(6);
-    const costly: Individual = { id: 1, lineage: 0, genes: { speed: GENE_DEFS.speed.max, size: GENE_DEFS.size.max, vision: GENE_DEFS.vision.max } };
+    const costly: Individual = { id: 1, lineage: 0, talents: [], talentAges: [], genes: { speed: GENE_DEFS.speed.max, size: GENE_DEFS.size.max, vision: GENE_DEFS.vision.max } };
     expect(geneCost(costly.genes)).toBeGreaterThan(5);
     const r = resolveGeneration([costly], { ...DEFAULT_ENV, foodSupply: 3, minPopulation: 0 }, rng);
     expect(r.outcomes[0]!.children).toBe(0);

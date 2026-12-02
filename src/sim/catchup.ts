@@ -1,7 +1,7 @@
 import { advancePlayer, environmentFor } from './actions';
 import { resolveGeneration, type Individual } from './generation';
 import { absenceText, addJournal } from './journal';
-import { MARGIN, WORLD_H, WORLD_W, finishGeneration, newCreature, type LogEntry, type World } from './world';
+import { MARGIN, WORLD_H, WORLD_W, finishGeneration, newCreature, toIndividuals, type LogEntry, type World } from './world';
 
 /** Le rattrapage ne couvre jamais plus de 24 h d'absence. */
 export const MAX_CATCHUP_SECONDS = 24 * 3600;
@@ -46,18 +46,18 @@ export function catchUp(world: World, elapsedSeconds: number): CatchUpReport {
   world.generationTime = total - gens * world.generationSeconds;
   if (gens === 0) return report;
 
-  let pop: Individual[] = living.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes }));
+  let pop: Individual[] = toIndividuals(living);
   for (let g = 0; g < gens; g++) {
     const result = resolveGeneration(pop, environmentFor(world), world.rng);
     report.entries.push(finishGeneration(world, pop, result));
-    pop = result.offspring.map((o) => ({ id: world.nextId++, lineage: o.lineage, genes: o.genes }));
+    pop = result.offspring.map((o) => ({ id: world.nextId++, lineage: o.lineage, genes: o.genes, talents: o.talents, talentAges: o.talentAges }));
   }
 
   // Matérialise la dernière génération dans la mare.
   const { rng } = world;
   world.creatures = pop.map((p) =>
     ({
-      ...newCreature(world, p.genes, p.lineage, rng.range(MARGIN, WORLD_W - MARGIN), rng.range(MARGIN, WORLD_H - MARGIN), 1),
+      ...newCreature(world, p.genes, p.lineage, rng.range(MARGIN, WORLD_W - MARGIN), rng.range(MARGIN, WORLD_H - MARGIN), 1, [...p.talents], [...p.talentAges]),
       id: p.id,
     }),
   );

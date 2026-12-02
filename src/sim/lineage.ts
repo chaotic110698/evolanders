@@ -10,7 +10,11 @@ const LINEAGES: readonly { name: string; color: string }[] = [
   { name: 'jaune', color: '#d28e05' },
   { name: 'rose', color: '#e24d8b' },
   { name: 'verte', color: '#0aac23' },
+  { name: 'braise', color: '#eb6263' },
 ];
+
+/** Lignée du survivant du Grand Silence. */
+export const EMBER_LINEAGE = 6;
 
 const FALLBACK = '#9c9c9c';
 

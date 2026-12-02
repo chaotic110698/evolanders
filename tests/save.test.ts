@@ -90,8 +90,8 @@ describe('sauvegarde v2', () => {
     if (res.status !== 'ok') return;
     expect(res.data.version).toBe(SAVE_VERSION);
     const w2 = restoreWorld(res.data);
-    expect(w2.player.charges).toBe(3);
-    expect(w2.effects.foodBoostLeft).toBe(0);
+    expect(w2.player.charges).toBe(12);
+    expect(w2.effects.foodBoost).toBe(0);
     expect(w2.journal).toEqual([]);
   });
 

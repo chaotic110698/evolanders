@@ -3,7 +3,9 @@ import { advancePlayer, decayEffects, environmentFor, initialEffects, initialPla
 import { GENE_NAMES, founderGenes, geneCost } from './genes';
 import { DEFAULT_ENV, resolveGeneration, type Environment, type GenerationResult, type Individual } from './generation';
 import { maybeAnnounce, type PendingCatastrophe } from './catastrophe';
-import { narrateGeneration, type JournalEntry } from './journal';
+import { addJournal, narrateGeneration, type JournalEntry } from './journal';
+import { lineageLabel } from './lineage';
+import { TALENTS, TALENT_IDS, type TalentId } from './talents';
 import type { Creature, Food, Genes } from './types';
 
 export const WORLD_W = 1600;
@@ -58,6 +60,18 @@ export interface World {
   /** Catastrophe annoncée, qui attend la décision du joueur. */
   catastrophe: PendingCatastrophe | null;
   lastCatastropheGeneration: number;
+  /** Talents découverts par le joueur (Codex). */
+  codex: TalentId[];
+  /** Génération de la dernière renaissance d'un Phénix, par lignée (délai entre deux renaissances). */
+  phoenixLast: Record<number, number>;
+  /** Grand Silence : un unique survivant en stase, qui suspend tout le jeu jusqu'au réveil. */
+  stasis: Stasis | null;
+  /** Retours après 48 h sans scène : augmente la chance du prochain Grand Silence. */
+  silencePatience: number;
+}
+
+export interface Stasis {
+  creatureId: number;
 }
 
 export function createWorld(seed: number, creatureCount = 60): World {
@@ -81,6 +95,10 @@ export function createWorld(seed: number, creatureCount = 60): World {
     journalSeen: 0,
     catastrophe: null,
     lastCatastropheGeneration: 0,
+    codex: [],
+    phoenixLast: {},
+    stasis: null,
+    silencePatience: 0,
   };
   for (let i = 0; i < creatureCount; i++) {
     world.creatures.push(
@@ -91,7 +109,16 @@ export function createWorld(seed: number, creatureCount = 60): World {
   return world;
 }
 
-export function newCreature(world: World, genes: Creature['genes'], lineage: number, x: number, y: number, appear: number): Creature {
+export function newCreature(
+  world: World,
+  genes: Creature['genes'],
+  lineage: number,
+  x: number,
+  y: number,
+  appear: number,
+  talents: TalentId[] = [],
+  talentAges: number[] = [],
+): Creature {
   return {
     id: world.nextId++,
     x,
@@ -100,6 +127,8 @@ export function newCreature(world: World, genes: Creature['genes'], lineage: num
     wanderTimer: world.rng.range(0.5, 3),
     genes,
     lineage,
+    talents,
+    talentAges,
     energy: 0.6,
     eaten: 0,
     birthGeneration: world.generation,
@@ -115,6 +144,9 @@ export function spawnFood(world: World): void {
   });
 }
 
+export const toIndividuals = (creatures: readonly Creature[]): Individual[] =>
+  creatures.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes, talents: c.talents, talentAges: c.talentAges }));
+
 export function livingCreatures(world: World): Creature[] {
   return world.creatures.filter((c) => c.dying === undefined);
 }
@@ -126,7 +158,7 @@ export function livingCreatures(world: World): Creature[] {
  */
 export function advanceWorldGeneration(world: World): LogEntry {
   const parents = livingCreatures(world);
-  const pop: Individual[] = parents.map((c) => ({ id: c.id, lineage: c.lineage, genes: c.genes }));
+  const pop = toIndividuals(parents);
   const result = resolveGeneration(pop, environmentFor(world), world.rng);
 
   const byId = new Map(parents.map((c) => [c.id, c]));
@@ -136,7 +168,7 @@ export function advanceWorldGeneration(world: World): LogEntry {
     const parent = byId.get(o.parentId)!;
     const a = world.rng.range(0, Math.PI * 2);
     const r = parent.genes.size * 2.5;
-    world.creatures.push(newCreature(world, o.genes, o.lineage, clampX(parent.x + Math.cos(a) * r), clampY(parent.y + Math.sin(a) * r), 0));
+    world.creatures.push(newCreature(world, o.genes, o.lineage, clampX(parent.x + Math.cos(a) * r), clampY(parent.y + Math.sin(a) * r), 0, o.talents, o.talentAges));
   }
   // On reporte le reliquat pour ne pas perdre de temps (cohérent avec le rattrapage).
   world.generationTime = Math.max(0, world.generationTime - world.generationSeconds);
@@ -166,9 +198,49 @@ export function finishGeneration(world: World, parents: readonly Individual[], r
   const previous = world.history[world.history.length - 1];
   pushHistory(world, entry);
   narrateGeneration(world, entry, previous);
+  revealTalents(world, parents, result);
   decayEffects(world);
   maybeAnnounce(world);
   return entry;
+}
+
+/** Ajoute un talent au Codex ; renvoie vrai s'il était inconnu. */
+export function discoverTalent(world: World, id: TalentId): boolean {
+  if (world.codex.includes(id)) return false;
+  world.codex.push(id);
+  return true;
+}
+
+/**
+ * Talents dont l'effet a joué pendant la génération : on les découvre (et on consigne la
+ * renaissance d'un Phénix). Les talents visibles sont repérés dès qu'un descendant en porte un.
+ */
+function revealTalents(world: World, parents: readonly Individual[], result: GenerationResult): void {
+  const byId = new Map(parents.map((p) => [p.id, p]));
+  for (const o of result.outcomes) {
+    const parent = byId.get(o.id);
+    if (o.reborn && parent) {
+      world.phoenixLast[parent.lineage] = world.generation;
+      discoverTalent(world, 'phenix');
+      addJournal(world, {
+        kind: 'phoenix',
+        text: `Un phénix renaît de ses cendres : ${lineageLabel(parent.lineage)} échappe à l'extinction (créature n° ${o.id}).`,
+      });
+    }
+    for (const t of o.triggered) {
+      if (t === 'phenix') continue;
+      if (discoverTalent(world, t)) {
+        addJournal(world, { kind: 'talent', text: `Talent découvert : ${TALENTS[t].name}. ${TALENTS[t].effect} ${TALENTS[t].drawback}` });
+      }
+    }
+  }
+  for (const t of TALENT_IDS) {
+    if (TALENTS[t].visibility !== 'visible' || world.codex.includes(t)) continue;
+    if (result.offspring.some((o) => o.talents.includes(t))) {
+      discoverTalent(world, t);
+      addJournal(world, { kind: 'talent', text: `Talent repéré dans la mare : ${TALENTS[t].name}. ${TALENTS[t].effect} ${TALENTS[t].drawback}` });
+    }
+  }
 }
 
 /** Nombre maximal d'entrées d'historique conservées (et sauvegardées). */
