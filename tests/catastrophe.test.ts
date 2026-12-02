@@ -3,7 +3,7 @@ import { Rng } from '../src/core/rng';
 import { environmentFor } from '../src/sim/actions';
 import { catchUp } from '../src/sim/catchup';
 import {
-  CATASTROPHE_MIN_GAP, DROUGHT_GENERATIONS, announce, decideCatastrophe, type CatastropheKind,
+  CATASTROPHE_MIN_GAP, DROUGHT_GENERATIONS, PREPARE_COST, announce, decideCatastrophe, type CatastropheKind,
 } from '../src/sim/catastrophe';
 import { founderGenes } from '../src/sim/genes';
 import { DEFAULT_ENV, resolveGeneration, type Individual } from '../src/sim/generation';
@@ -125,16 +125,17 @@ describe('catastrophes : décision', () => {
     expect(w.player.charges).toBe(0);
   });
 
-  it('« se préparer » coûte une action, et est refusé sans action', () => {
+  it('« se préparer » coûte une génération de recharge, et est refusé sans assez d\'actions', () => {
     const w = createWorld(1);
     announce(w, 'drought');
-    w.player.charges = 0;
+    w.player.charges = PREPARE_COST - 1;
     const r = decideCatastrophe(w, 'prepare');
     expect(r.ok).toBe(false);
     expect(w.catastrophe).not.toBeNull();
-    w.player.charges = 2;
+    expect(w.player.charges).toBe(PREPARE_COST - 1);
+    w.player.charges = PREPARE_COST + 2;
     expect(decideCatastrophe(w, 'prepare').ok).toBe(true);
-    expect(w.player.charges).toBe(1);
+    expect(w.player.charges).toBe(2);
   });
 
   it('refuse sans catastrophe en attente', () => {
@@ -170,7 +171,7 @@ describe('catastrophes : décision', () => {
 
   it('épidémie : moins de naissances, et les gros résistent mieux', () => {
     const rng = new Rng(4);
-    const mk = (size: number): Individual[] => Array.from({ length: 80 }, (_, i) => ({ id: i, lineage: 0, genes: { ...founderGenes(rng), size } }));
+    const mk = (size: number): Individual[] => Array.from({ length: 80 }, (_, i) => ({ id: i, lineage: 0, genes: { ...founderGenes(rng), size }, talents: [], talentAges: [] }));
     const env = { ...DEFAULT_ENV, foodSupply: 400, minPopulation: 0, maxPopulation: 1000 };
     const count = (pop: Individual[], epidemic: number) => resolveGeneration(pop, { ...env, epidemic }, new Rng(1)).offspring.length;
     const small = mk(6);
