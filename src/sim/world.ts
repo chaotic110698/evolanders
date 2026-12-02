@@ -5,7 +5,7 @@ import type { Creature, Food } from './types';
 
 export const WORLD_W = 1600;
 export const WORLD_H = 1000;
-const MARGIN = 30;
+export const MARGIN = 30;
 
 export const FOOD_RADIUS = 4;
 export const FOOD_MAX = 90;
@@ -68,7 +68,7 @@ export function createWorld(seed: number, creatureCount = 60): World {
   return world;
 }
 
-function newCreature(world: World, genes: Creature['genes'], lineage: number, x: number, y: number, appear: number): Creature {
+export function newCreature(world: World, genes: Creature['genes'], lineage: number, x: number, y: number, appear: number): Creature {
   return {
     id: world.nextId++,
     x,
@@ -84,7 +84,7 @@ function newCreature(world: World, genes: Creature['genes'], lineage: number, x:
   };
 }
 
-function spawnFood(world: World): void {
+export function spawnFood(world: World): void {
   world.food.push({
     id: world.nextId++,
     x: world.rng.range(MARGIN, WORLD_W - MARGIN),
@@ -115,7 +115,8 @@ export function advanceWorldGeneration(world: World): LogEntry {
     const r = parent.genes.size * 2.5;
     world.creatures.push(newCreature(world, o.genes, o.lineage, clampX(parent.x + Math.cos(a) * r), clampY(parent.y + Math.sin(a) * r), 0));
   }
-  world.generationTime = 0;
+  // On reporte le reliquat pour ne pas perdre de temps (cohérent avec le rattrapage).
+  world.generationTime = Math.max(0, world.generationTime - world.generationSeconds);
 
   const entry: LogEntry = {
     generation: world.generation,
@@ -124,12 +125,20 @@ export function advanceWorldGeneration(world: World): LogEntry {
     deaths: parents.length,
     rescued: result.rescued,
   };
-  world.history.push(entry);
+  pushHistory(world, entry);
   return entry;
 }
 
-const clampX = (x: number) => Math.max(MARGIN, Math.min(WORLD_W - MARGIN, x));
-const clampY = (y: number) => Math.max(MARGIN, Math.min(WORLD_H - MARGIN, y));
+/** Nombre maximal d'entrées d'historique conservées (et sauvegardées). */
+export const HISTORY_LIMIT = 500;
+
+export function pushHistory(world: World, entry: LogEntry): void {
+  world.history.push(entry);
+  if (world.history.length > HISTORY_LIMIT) world.history.splice(0, world.history.length - HISTORY_LIMIT);
+}
+
+export const clampX = (x: number) => Math.max(MARGIN, Math.min(WORLD_W - MARGIN, x));
+export const clampY = (y: number) => Math.max(MARGIN, Math.min(WORLD_H - MARGIN, y));
 
 /** Avance la simulation de `dt` secondes. Pure : ne touche ni au DOM ni à l'horloge. */
 export function step(world: World, dt: number): void {
