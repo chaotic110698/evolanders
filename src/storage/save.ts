@@ -1,10 +1,12 @@
 import { Rng, type RngState } from '../core/rng';
+import { initialEffects, initialPlayer, type Effects, type PlayerState } from '../sim/actions';
 import { DEFAULT_ENV, type Environment } from '../sim/generation';
+import type { JournalEntry } from '../sim/journal';
 import type { Creature } from '../sim/types';
 import { GENERATION_SECONDS, spawnFood, FOOD_MAX, type LogEntry, type World } from '../sim/world';
 
 /** Version courante du format de sauvegarde. À incrémenter avec une migration. */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 export interface SavedCreature {
   id: number;
@@ -31,6 +33,11 @@ export interface SaveData {
   env: Environment;
   creatures: SavedCreature[];
   history: LogEntry[];
+  effects: Effects;
+  player: PlayerState;
+  journal: JournalEntry[];
+  nextJournalId: number;
+  journalSeen: number;
 }
 
 /** Un emplacement de sauvegarde (IndexedDB en production, mémoire en test). */
@@ -65,6 +72,11 @@ export function serializeWorld(world: World, seed: number, now: number): SaveDat
         birthGeneration: c.birthGeneration,
       })),
     history: world.history.map((h) => ({ ...h })),
+    effects: { ...world.effects },
+    player: { ...world.player },
+    journal: world.journal.map((j) => ({ ...j })),
+    nextJournalId: world.nextJournalId,
+    journalSeen: world.journalSeen,
   };
 }
 
@@ -81,6 +93,11 @@ export function restoreWorld(data: SaveData): World {
     foodAccumulator: 0,
     env: { ...DEFAULT_ENV, ...data.env },
     history: data.history.map((h) => ({ ...h })),
+    effects: { ...initialEffects(), ...data.effects },
+    player: { ...initialPlayer(), ...data.player },
+    journal: data.journal.map((j) => ({ ...j })),
+    nextJournalId: data.nextJournalId,
+    journalSeen: data.journalSeen,
   };
   // La nourriture est éphémère : on regarnit la mare à l'ouverture.
   // (avec un PRNG à part, pour que la suite aléatoire sauvegardée reste intacte).
@@ -93,7 +110,18 @@ export function restoreWorld(data: SaveData): World {
 
 /** Migrations : `MIGRATIONS[n]` transforme une sauvegarde de version n en version n+1. */
 export type Migrations = Record<number, (data: any) => any>;
-export const MIGRATIONS: Migrations = {};
+export const MIGRATIONS: Migrations = {
+  // v1 → v2 : actions du joueur, effets, journal.
+  1: (d) => ({
+    ...d,
+    effects: initialEffects(),
+    player: initialPlayer(),
+    journal: [],
+    nextJournalId: 1,
+    journalSeen: 0,
+    env: { ...d.env, temperature: 0, protectedLineage: null },
+  }),
+};
 
 export type LoadResult =
   | { status: 'ok'; data: SaveData }
@@ -125,7 +153,7 @@ function validate(d: any): LoadResult {
   const ok =
     num(d.savedAt) && num(d.seed) && num(d.generation) && num(d.generationTime) && num(d.nextId) && num(d.time) &&
     Array.isArray(d.rng) && d.rng.length === 4 && d.rng.every(num) &&
-    Array.isArray(d.creatures) && Array.isArray(d.history) && d.env && typeof d.env === 'object' &&
+    Array.isArray(d.creatures) && Array.isArray(d.history) && Array.isArray(d.journal) && d.effects && d.player && num(d.nextJournalId) && d.env && typeof d.env === 'object' &&
     d.creatures.every((c: any) => c && num(c.id) && num(c.x) && num(c.y) && c.genes && num(c.genes.speed) && num(c.genes.size) && num(c.genes.vision));
   return ok ? { status: 'ok', data: d as SaveData } : { status: 'corrupt', reason: 'données invalides' };
 }
