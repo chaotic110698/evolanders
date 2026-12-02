@@ -1,5 +1,5 @@
 import './hud.css';
-import { MAX_CHARGES, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
+import { MAX_CHARGES, PROTECTION_COST, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
 import { CATASTROPHES, type OptionId } from '../sim/catastrophe';
 import { GENE_DEFS, GENE_NAMES, geneCost, type GeneName } from '../sim/genes';
 import { renderChart } from './charts';
@@ -88,10 +88,10 @@ export class Hud {
     const row = el(
       'div',
       { class: 'row' },
-      mk('food', 'Nourrir', 'Nourriture abondante pendant quelques générations', () => this.run({ type: 'food' })),
-      mk('warm', 'Réchauffer', 'Avantage aux petits et aux rapides, pénalise les grands', () => this.run({ type: 'warm' })),
-      mk('cool', 'Refroidir', 'Avantage aux grands et aux lents, pénalise les rapides', () => this.run({ type: 'cool' })),
-      mk('protect', 'Protéger une lignée', 'Une lignée ne s\'éteint pas pendant quelques générations', () => this.togglePicker()),
+      mk('food', 'Nourrir', '+4 % de nourriture, l\'effet diminue de moitié à chaque génération', () => this.run({ type: 'food' })),
+      mk('warm', 'Réchauffer', 'Chauffe l\'eau un peu : avantage aux petits et aux rapides', () => this.run({ type: 'warm' })),
+      mk('cool', 'Refroidir', 'Refroidit l\'eau un peu : avantage aux grands et aux lents', () => this.run({ type: 'cool' })),
+      mk('protect', `Protéger une lignée · ${PROTECTION_COST}`, `Une lignée ne s'éteint pas pendant 3 générations (${PROTECTION_COST} actions, deux lignées au plus)`, () => this.togglePicker()),
     );
     const actions = el('section', { id: 'actions', class: 'panel' }, this.card, this.picker, row, this.info, this.hint, this.message);
 
@@ -323,7 +323,7 @@ export class Hud {
     status.append('Catastrophe annoncée');
     this.alert.append(status, el('h3', {}, def.name), el('p', {}, `${def.announce} Elle ne frappera qu'après votre décision.`));
     for (const o of def.options) {
-      const b = el('button', { class: 'btn', type: 'button' }, o.cost > 0 ? `${o.label} · 1 action` : o.label);
+      const b = el('button', { class: 'btn', type: 'button' }, o.cost > 0 ? `${o.label} · ${o.cost} actions` : o.label);
       b.disabled = o.cost > world.player.charges;
       b.addEventListener('click', () => {
         const res = this.cb.decide(o.id);
@@ -361,20 +361,20 @@ export class Hud {
 
     const e = world.effects;
     const lines: string[] = [];
-    if (e.foodBoostLeft > 0) lines.push(`Nourriture abondante · ${e.foodBoostLeft} gén.`);
+    if (e.foodBoost > 0) lines.push(`Nourriture +${Math.round(e.foodBoost * 100)} %`);
     if (e.foodShockLeft > 0) lines.push(`Sécheresse · ${e.foodShockLeft} gén.`);
     if (e.epidemicLeft > 0) lines.push(`Épidémie · ${e.epidemicLeft} gén.`);
     if (Math.abs(e.temperature) >= 0.05) lines.push(e.temperature > 0 ? 'Eau réchauffée' : 'Eau refroidie');
-    if (e.protectionLeft > 0 && e.protectedLineage !== null) lines.push(`${capitalize(lineageLabel(e.protectedLineage))} protégée · ${e.protectionLeft} gén.`);
+    for (const p of e.protections) lines.push(`${capitalize(lineageLabel(p.lineage))} protégée · ${p.left} gén.`);
     this.effects.replaceChildren(...lines.map((l) => el('div', {}, l)));
 
     const p = world.player;
-    this.charges.textContent = '●'.repeat(p.charges) + '○'.repeat(MAX_CHARGES - p.charges);
+    this.charges.textContent = `${p.charges} / ${MAX_CHARGES}`;
     this.info.replaceChildren('Actions ', this.charges);
     if (p.charges < MAX_CHARGES) {
       this.info.append(` · prochaine dans ${formatDuration(rechargeSeconds(world) - p.chargeTimer)}`);
     }
-    for (const b of Object.values(this.buttons)) b.disabled = p.charges < 1;
+    for (const [key, b] of Object.entries(this.buttons)) b.disabled = p.charges < (key === 'protect' ? PROTECTION_COST : 1);
 
     this.renderAlert(world);
     this.renderCard(world);
