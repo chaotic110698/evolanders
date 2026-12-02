@@ -43,15 +43,33 @@ export function founderGenes(rng: Rng): Genes {
   return clampGenes(g);
 }
 
-/** Héritage : gènes du parent + petite mutation gaussienne, bornés. */
-export function inheritGenes(parent: Genes, rng: Rng): Genes {
+export interface MutationOptions {
+  /** Multiplicateur de l'amplitude des mutations (talents Réparation de l'ADN / Mutagène). */
+  sigmaFactor?: number;
+  /** Probabilité d'une grosse mutation (×3) ; 5 % par défaut. */
+  bigChance?: number;
+}
+
+/**
+ * Héritage : gènes du parent + petite mutation gaussienne, bornés.
+ * `big` indique qu'au moins un gène a subi une grosse mutation.
+ */
+export function mutateGenes(parent: Genes, rng: Rng, opts: MutationOptions = {}): { genes: Genes; big: boolean } {
+  const sigmaFactor = opts.sigmaFactor ?? 1;
+  const bigChance = opts.bigChance ?? BIG_MUTATION_CHANCE;
   const child = {} as Genes;
+  let anyBig = false;
   for (const n of GENE_NAMES) {
     const d = GENE_DEFS[n];
-    const big = rng.next() < BIG_MUTATION_CHANCE ? 3 : 1;
-    child[n] = parent[n] + rng.gaussian() * d.sigma * (d.max - d.min) * big;
+    const big = rng.next() < bigChance ? 3 : 1;
+    if (big === 3) anyBig = true;
+    child[n] = parent[n] + rng.gaussian() * d.sigma * sigmaFactor * (d.max - d.min) * big;
   }
-  return clampGenes(child);
+  return { genes: clampGenes(child), big: anyBig };
+}
+
+export function inheritGenes(parent: Genes, rng: Rng, opts: MutationOptions = {}): Genes {
+  return mutateGenes(parent, rng, opts).genes;
 }
 
 /**
