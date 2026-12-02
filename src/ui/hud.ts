@@ -2,6 +2,7 @@ import './hud.css';
 import { MAX_CHARGES, PROTECTION_COST, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
 import { CATASTROPHES, type OptionId } from '../sim/catastrophe';
 import { GENE_DEFS, GENE_NAMES, geneCost, type GeneName } from '../sim/genes';
+import { FAMILY_NAMES, TALENTS, TALENT_IDS, visibleTalents, type Family, type TalentId } from '../sim/talents';
 import { renderChart } from './charts';
 import { geneSeries, lineageSeries, windowOf, type DetailedEntry, type Range } from './chart-data';
 import type { JournalEntry } from '../sim/journal';
@@ -16,6 +17,8 @@ export interface HudCallbacks {
   act(action: PlayerAction): ActionResult;
   /** La fiche d'une créature a été fermée par le joueur. */
   deselect(): void;
+  /** Réveille le survivant du Grand Silence. */
+  awaken(): void;
   /** Tranche la catastrophe en attente. */
   decide(option: OptionId): ActionResult;
   /** Marque le journal comme lu. */
@@ -62,6 +65,13 @@ export class Hud {
   private chartsKey = '';
   private alert = el('section', { id: 'alert', class: 'panel pinned', role: 'alertdialog' });
   private alertKey = '';
+  private codexBtn = el('button', { id: 'codex-btn', class: 'chip', type: 'button' });
+  private codexCount = el('span', { class: 'badge soft' });
+  private codex = el('section', { id: 'codex', class: 'sheet panel pinned' });
+  private codexBody = el('div', { class: 'body' });
+  private codexKey = '';
+  private stasisPanel = el('section', { id: 'stasis', class: 'panel pinned', role: 'alertdialog' });
+  private stasisOn = false;
   private card = el('section', { id: 'creature-card' });
   private selectedId: number | null = null;
   private cardKey = '';
@@ -76,7 +86,10 @@ export class Hud {
     this.journalBtn.append('Journal', this.journalBadge);
     this.journalBtn.addEventListener('click', () => this.toggleJournal());
     this.chartsBtn.addEventListener('click', () => this.toggleCharts());
-    const topbar = el('div', { id: 'topbar' }, this.chartsBtn, this.journalBtn);
+    this.codexBtn.append('Talents', this.codexCount);
+    this.codexBtn.addEventListener('click', () => this.toggleCodex());
+    this.buildCodex();
+    const topbar = el('div', { id: 'topbar' }, this.codexBtn, this.chartsBtn, this.journalBtn);
     this.buildCharts();
 
     const mk = (key: string, label: string, title: string, action: () => void) => {
@@ -99,7 +112,7 @@ export class Hud {
     close.addEventListener('click', () => this.toggleJournal(false));
     this.journal.append(el('header', {}, el('h2', {}, 'Journal de la mare'), close), this.journalList);
 
-    this.root.append(stats, topbar, actions, this.alert, this.journal, this.charts);
+    this.root.append(stats, topbar, actions, this.alert, this.stasisPanel, this.journal, this.charts, this.codex);
     document.body.append(this.root);
 
     // Les panneaux s'effacent après un moment sans activité ; n'importe quel geste les rappelle.
@@ -110,6 +123,7 @@ export class Hud {
       if (e.key === 'Escape') {
         this.toggleJournal(false);
         this.toggleCharts(false);
+        this.toggleCodex(false);
         this.togglePicker(false);
       }
     });
@@ -142,7 +156,7 @@ export class Hud {
     this.hint.style.display = 'none';
     const gone = c.dying !== undefined;
     const living = livingCreatures(world);
-    const key = `${c.id}|${gone}|${Math.round(c.energy * 20)}|${c.eaten}|${world.generation}`;
+    const key = `${c.id}|${gone}|${Math.round(c.energy * 20)}|${c.eaten}|${world.generation}|${world.codex.length}|${c.talents.join(',')}|${world.stasis?.creatureId === c.id}`;
     if (key === this.cardKey) return;
     this.cardKey = key;
 
@@ -171,6 +185,14 @@ export class Hud {
         el('div', { class: 'gene' }, el('span', { class: 'gname' }, labels[g][0]), el('span', { class: 'bar' }, fill, tick), el('span', { class: 'gval' }, `${nf(c.genes[g], 0)}`)),
       );
     }
+    const { known, hiddenCount } = visibleTalents(c.talents, world.codex);
+    if (known.length > 0 || hiddenCount > 0) {
+      const chips = el('div', { class: 'talents' });
+      for (const id of known) chips.append(talentChip(id));
+      if (hiddenCount > 0) chips.append(el('span', { class: 'chip-t hidden-t', title: 'Un talent discret : il se révélera quand il agira.' }, `${hiddenCount} talent${hiddenCount > 1 ? 's' : ''} caché${hiddenCount > 1 ? 's' : ''}`));
+      this.card.append(chips);
+    }
+    if (world.stasis?.creatureId === c.id) this.card.append(el('p', { class: 'sub' }, 'En stase : le temps est suspendu jusqu\'à son réveil.'));
     const cost = geneCost(c.genes);
     this.card.append(
       el('p', { class: 'facts' }, `Née à la génération ${c.birthGeneration} · vigueur ${Math.round(c.energy * 100)} % · ${c.eaten} ${c.eaten > 1 ? 'granules mangés' : 'granule mangé'} · coût d'entretien ${nf(cost, 2)} (référence 1,00)`),
@@ -219,12 +241,15 @@ export class Hud {
   }
 
   private anyOpen(): boolean {
-    return [this.journal, this.charts, this.picker].some((p) => p.classList.contains('open'));
+    return [this.journal, this.charts, this.codex, this.picker].some((p) => p.classList.contains('open'));
   }
 
   private toggleJournal(force?: boolean): void {
     const open = force ?? !this.journal.classList.contains('open');
-    if (open) this.charts.classList.remove('open');
+    if (open) {
+      this.charts.classList.remove('open');
+      this.codex.classList.remove('open');
+    }
     this.journal.classList.toggle('open', open);
     if (open) {
       this.seenAtOpen = this.world.journalSeen;
@@ -238,7 +263,10 @@ export class Hud {
 
   private toggleCharts(force?: boolean): void {
     const open = force ?? !this.charts.classList.contains('open');
-    if (open) this.journal.classList.remove('open');
+    if (open) {
+      this.journal.classList.remove('open');
+      this.codex.classList.remove('open');
+    }
     this.charts.classList.toggle('open', open);
     if (open) this.renderCharts();
     this.wake();
@@ -308,9 +336,79 @@ export class Hud {
     });
   }
 
+  private toggleCodex(force?: boolean): void {
+    const open = force ?? !this.codex.classList.contains('open');
+    if (open) {
+      this.journal.classList.remove('open');
+      this.charts.classList.remove('open');
+    }
+    this.codex.classList.toggle('open', open);
+    if (open) this.renderCodex();
+    this.wake();
+  }
+
+  private buildCodex(): void {
+    const close = el('button', { class: 'btn', type: 'button', title: 'Fermer' }, 'Fermer');
+    close.addEventListener('click', () => this.toggleCodex(false));
+    this.codex.append(
+      el('header', {}, el('h2', {}, 'Talents découverts'), close),
+      el('p', { class: 'sub' }, 'Un talent se découvre quand il est repéré dans la mare ou quand son effet joue. Les autres restent des silhouettes.'),
+      this.codexBody,
+    );
+  }
+
+  private renderCodex(): void {
+    const w = this.world;
+    this.codexKey = w.codex.join(',');
+    this.codexBody.replaceChildren();
+    const order: Family[] = ['survie', 'metabolisme', 'perception', 'reproduction', 'genetique', 'mythique'];
+    for (const family of order) {
+      const ids = TALENT_IDS.filter((t) => TALENTS[t].family === family);
+      const section = el('section', { class: 'codex-family' }, el('h3', {}, FAMILY_NAMES[family]));
+      for (const id of ids) {
+        const t = TALENTS[id];
+        const found = w.codex.includes(id);
+        const row = el('div', { class: `codex-row${found ? '' : ' unknown'}` });
+        row.append(
+          familyDot(t.family),
+          el('div', { class: 'codex-text' },
+            el('strong', {}, found ? t.name : '???'),
+            el('span', { class: 'sub' }, ` · ${t.rarity}${found ? ` · ${t.visibility === 'visible' ? 'visible' : t.visibility === 'discret' ? 'discret' : 'latent'}` : ''}`),
+            found
+              ? el('p', {}, `${t.effect} ${t.drawback}${t.visibility === 'visible' ? '' : ` Se révèle : ${t.reveal.charAt(0).toLowerCase()}${t.reveal.slice(1)}`}`)
+              : el('p', { class: 'sub' }, 'Pas encore découvert.'),
+          ),
+        );
+        section.append(row);
+      }
+      this.codexBody.append(section);
+    }
+  }
+
+  private renderStasis(world: World): void {
+    const on = world.stasis !== null;
+    if (on === this.stasisOn) return;
+    this.stasisOn = on;
+    this.stasisPanel.classList.toggle('open', on);
+    this.stasisPanel.replaceChildren();
+    if (!on) return;
+    const btn = el('button', { class: 'btn primary', type: 'button' }, 'Réveiller');
+    btn.addEventListener('click', () => {
+      this.cb.awaken();
+      this.update(this.world);
+    });
+    this.stasisPanel.append(
+      el('span', { class: 'status ember' }, 'Grand Silence'),
+      el('h3', {}, 'Une seule créature a survécu'),
+      el('p', {}, 'Elle dort, immobile, au centre de la mare. Le temps est suspendu : rien ne bouge, rien ne se perd, tant que vous ne l\'avez pas réveillée.'),
+      btn,
+    );
+    this.wake();
+  }
+
   private renderAlert(world: World): void {
-    const pending = world.catastrophe;
-    const key = pending ? `${pending.kind}|${world.player.charges > 0}` : '';
+    const pending = world.stasis ? null : world.catastrophe;
+    const key = pending ? `${pending.kind}|${world.player.charges}` : '';
     if (key === this.alertKey) return;
     this.alertKey = key;
     this.alert.classList.toggle('open', !!pending);
@@ -357,7 +455,7 @@ export class Hud {
     this.world = world;
     const living = livingCreatures(world).length;
     this.gen.textContent = `Génération ${world.generation}`;
-    this.sub.textContent = `${living} créatures · prochaine dans ${formatDuration(world.generationSeconds - world.generationTime)}`;
+    this.sub.textContent = `${living} ${living > 1 ? 'créatures' : 'créature'} · prochaine dans ${formatDuration(world.generationSeconds - world.generationTime)}`;
 
     const e = world.effects;
     const lines: string[] = [];
@@ -371,13 +469,17 @@ export class Hud {
     const p = world.player;
     this.charges.textContent = `${p.charges} / ${MAX_CHARGES}`;
     this.info.replaceChildren('Actions ', this.charges);
+    if (world.stasis) this.info.append(' · suspendues pendant la stase');
     if (p.charges < MAX_CHARGES) {
       this.info.append(` · prochaine dans ${formatDuration(rechargeSeconds(world) - p.chargeTimer)}`);
     }
-    for (const [key, b] of Object.entries(this.buttons)) b.disabled = p.charges < (key === 'protect' ? PROTECTION_COST : 1);
+    for (const [key, b] of Object.entries(this.buttons)) b.disabled = world.stasis !== null || p.charges < (key === 'protect' ? PROTECTION_COST : 1);
 
+    this.renderStasis(world);
     this.renderAlert(world);
     this.renderCard(world);
+    this.codexCount.textContent = `${world.codex.length}/${TALENT_IDS.length}`;
+    if (this.codex.classList.contains('open') && this.codexKey !== world.codex.join(',')) this.renderCodex();
     if (this.charts.classList.contains('open') && this.chartsKey !== `${world.generation}|${this.range}|${this.view}`) this.renderCharts();
 
     const unread = world.journal.filter((j) => j.id > world.journalSeen).length;
@@ -393,6 +495,28 @@ export class Hud {
       }
     }
   }
+}
+
+const FAMILY_COLORS: Record<Family, string> = {
+  survie: '#0aac23',
+  metabolisme: '#d28e05',
+  perception: '#338ced',
+  reproduction: '#e24d8b',
+  genetique: '#9887ef',
+  mythique: '#eb6263',
+};
+
+function familyDot(family: Family): HTMLSpanElement {
+  const d = el('span', { class: 'dot' });
+  d.style.background = FAMILY_COLORS[family];
+  return d;
+}
+
+function talentChip(id: TalentId): HTMLSpanElement {
+  const t = TALENTS[id];
+  const chip = el('span', { class: 'chip-t', title: `${t.effect} ${t.drawback}` });
+  chip.append(familyDot(t.family), t.name);
+  return chip;
 }
 
 function dot(lineage: number): HTMLSpanElement {
