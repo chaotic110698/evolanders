@@ -1,3 +1,5 @@
+import type { TalentId } from './talents';
+
 export interface Genes {
   /** Vitesse de déplacement (unités/s). */
   speed: number;
@@ -17,6 +19,9 @@ export interface Creature {
   wanderTimer: number;
   genes: Genes;
   lineage: number;
+  /** Talents portés (voir `TALENTS`) et leur ancienneté dans la lignée. */
+  talents: TalentId[];
+  talentAges: number[];
   /** Vigueur affichée, entre 0 et 1 : baisse avec le métabolisme, remonte en mangeant. */
   energy: number;
   /** Granules mangés pendant la génération en cours. */
