@@ -197,7 +197,9 @@ export function step(world: World, dt: number): void {
   for (const c of world.creatures) stepCreature(world, c, dt);
 
   // Retire les créatures dont le fondu est terminé.
-  world.creatures = world.creatures.filter((c) => c.dying === undefined || c.dying > 0);
+  if (world.creatures.some((c) => c.dying !== undefined && c.dying <= 0)) {
+    world.creatures = world.creatures.filter((c) => c.dying === undefined || c.dying > 0);
+  }
 
   if (world.generationTime >= world.generationSeconds) advanceWorldGeneration(world);
 }

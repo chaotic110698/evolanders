@@ -1,8 +1,11 @@
+import { FrameClock } from './core/clock';
+import { claimInstance } from './core/instance';
 import { Renderer } from './render/renderer';
 import { catchUp } from './sim/catchup';
 import { createWorld, step, type World } from './sim/world';
 import { IdbStore } from './storage/idb';
-import { MemoryStore, loadSave, type LoadResult, restoreWorld, serializeWorld, type SaveStore } from './storage/save';
+import { Autosaver } from './storage/autosave';
+import { MemoryStore, loadSave, type LoadResult, restoreWorld, type SaveStore } from './storage/save';
 import { applyAction } from './sim/actions';
 import { announce, decideCatastrophe } from './sim/catastrophe';
 import { absenceText } from './sim/journal';
@@ -19,10 +22,15 @@ const fresh = DEV && params.has('neuf');
 
 const LOAD_TIMEOUT_MS = 3000;
 const SAVE_EVERY_MS = 10_000;
-/** Au-delà de cet écart entre deux images, on considère que le joueur était absent. */
-const ABSENCE_MS = 30_000;
 
 async function start(): Promise<void> {
+  // La fenêtre la plus récente enregistre ; les autres s'arrêtent pour ne pas s'écraser mutuellement.
+  let halted = false;
+  claimInstance(() => {
+    halted = true;
+    showToast('Evolanders s\'est ouvert dans une autre fenêtre : celle-ci est suspendue pour ne pas écraser la partie. Rechargez la page pour reprendre ici.', 3_600_000);
+  });
+
   let store: SaveStore;
   try {
     store = new IdbStore();
@@ -63,31 +71,28 @@ async function start(): Promise<void> {
     if (devGeneration > 0) world.generationSeconds = devGeneration;
   }
   const w = world;
+  const loadedAt = Date.now();
   if (message) showToast(message);
 
-
-  let saving = false;
+  // L'horodatage d'une sauvegarde est celui de la dernière mise à jour réelle du monde (voir Autosaver).
+  const saver = new Autosaver(store, w, usedSeed, loadedAt);
   const save = async () => {
-    if (saving) return;
-    saving = true;
-    try {
-      await store.save(serializeWorld(w, usedSeed, Date.now()));
-    } catch (e) {
-      console.warn('Sauvegarde impossible', e);
-    } finally {
-      saving = false;
-    }
+    if (!halted) await saver.save();
   };
+
   const canvas = document.getElementById('mare') as HTMLCanvasElement;
   const renderer = new Renderer(canvas);
+
   const hud = new Hud({
     deselect: () => renderer.setSelected(null),
     act: (action) => {
+      if (halted) return { ok: false, reason: 'Fenêtre suspendue : rechargez la page.' };
       const res = applyAction(w, action);
       if (res.ok) void save();
       return res;
     },
     decide: (option) => {
+      if (halted) return { ok: false, reason: 'Fenêtre suspendue : rechargez la page.' };
       const res = decideCatastrophe(w, option);
       if (res.ok) void save();
       return res;
@@ -114,28 +119,27 @@ async function start(): Promise<void> {
   if (DEV) (window as unknown as Record<string, unknown>).evolanders = { world: w, catchUp: (s: number) => catchUp(w, s), announce: (k: Parameters<typeof announce>[1]) => announce(w, k) };
 
   const FIXED_DT = 1 / 60;
-  let lastFrame = performance.now();
-  let lastWall = Date.now();
+  const clock = new FrameClock(performance.now(), Date.now());
   let acc = 0;
 
   function frame(now: number): void {
-    const wall = Date.now();
-    const gapMs = wall - lastWall;
-    lastWall = wall;
-    if (gapMs > ABSENCE_MS) {
-      // Onglet resté en arrière-plan ou machine en veille : même rattrapage qu'à l'ouverture.
-      const text = absenceText(catchUp(w, gapMs / 1000));
-      if (text) showToast(w.catastrophe ? `${text} Une catastrophe attend votre décision.` : text);
-      hud.update(w);
-      acc = 0;
-    } else {
-      acc += Math.min((now - lastFrame) / 1000, 0.25) * speedFactor;
-      while (acc >= FIXED_DT) {
-        step(w, FIXED_DT);
-        acc -= FIXED_DT;
+    if (!halted) {
+      const tick = clock.tick(now, Date.now(), speedFactor);
+      if (tick.kind === 'away') {
+        // Onglet resté en arrière-plan ou machine en veille : même rattrapage qu'à l'ouverture.
+        const text = absenceText(catchUp(w, tick.seconds));
+        if (text) showToast(w.catastrophe ? `${text} Une catastrophe attend votre décision.` : text);
+        hud.update(w);
+        acc = 0;
+      } else {
+        acc += tick.seconds;
+        while (acc >= FIXED_DT) {
+          step(w, FIXED_DT);
+          acc -= FIXED_DT;
+        }
       }
+      saver.markCurrent(Date.now());
     }
-    lastFrame = now;
     renderer.draw(w, now);
     requestAnimationFrame(frame);
   }
