@@ -1,5 +1,9 @@
 import './hud.css';
 import { MAX_CHARGES, rechargeSeconds, type PlayerAction, type ActionResult } from '../sim/actions';
+import { CATASTROPHES, type OptionId } from '../sim/catastrophe';
+import { GENE_NAMES } from '../sim/genes';
+import { renderChart } from './charts';
+import { geneSeries, lineageSeries, windowOf, type DetailedEntry, type Range } from './chart-data';
 import type { JournalEntry } from '../sim/journal';
 import { lineageColor, lineageColorName, lineageLabel } from '../sim/lineage';
 import { livingCreatures, type World } from '../sim/world';
@@ -10,6 +14,8 @@ export const IDLE_MS = 4500;
 export interface HudCallbacks {
   /** Exécute une action ; le résultat permet d'afficher un refus. */
   act(action: PlayerAction): ActionResult;
+  /** Tranche la catastrophe en attente. */
+  decide(option: OptionId): ActionResult;
   /** Marque le journal comme lu. */
   markJournalSeen(id: number): void;
 }
@@ -42,10 +48,18 @@ export class Hud {
   private message = el('div', { class: 'info' });
   private buttons: Record<string, HTMLButtonElement> = {};
   private picker = el('section', { id: 'lineage-picker' });
-  private journal = el('section', { id: 'journal', class: 'panel pinned' });
+  private journal = el('section', { id: 'journal', class: 'sheet panel pinned' });
   private journalList = el('ol');
   private journalBadge = el('span', { class: 'badge' });
-  private journalBtn = el('button', { id: 'journal-btn', class: 'panel', type: 'button' });
+  private journalBtn = el('button', { id: 'journal-btn', class: 'chip', type: 'button' });
+  private chartsBtn = el('button', { id: 'charts-btn', class: 'chip', type: 'button' }, 'Évolution');
+  private charts = el('section', { id: 'charts', class: 'sheet panel pinned' });
+  private chartsBody = el('div', { class: 'body' });
+  private range: Range = 'day';
+  private view: 'chart' | 'table' = 'chart';
+  private chartsKey = '';
+  private alert = el('section', { id: 'alert', class: 'panel pinned', role: 'alertdialog' });
+  private alertKey = '';
   private idleTimer = 0;
   private lastJournalId = -1;
   private seenAtOpen = 0;
@@ -55,6 +69,9 @@ export class Hud {
 
     this.journalBtn.append('Journal', this.journalBadge);
     this.journalBtn.addEventListener('click', () => this.toggleJournal());
+    this.chartsBtn.addEventListener('click', () => this.toggleCharts());
+    const topbar = el('div', { id: 'topbar' }, this.chartsBtn, this.journalBtn);
+    this.buildCharts();
 
     const mk = (key: string, label: string, title: string, action: () => void) => {
       const b = el('button', { class: 'btn', type: 'button', title }, label);
@@ -76,7 +93,7 @@ export class Hud {
     close.addEventListener('click', () => this.toggleJournal(false));
     this.journal.append(el('header', {}, el('h2', {}, 'Journal de la mare'), close), this.journalList);
 
-    this.root.append(stats, this.journalBtn, actions, this.journal);
+    this.root.append(stats, topbar, actions, this.alert, this.journal, this.charts);
     document.body.append(this.root);
 
     // Les panneaux s'effacent après un moment sans activité ; n'importe quel geste les rappelle.
@@ -86,6 +103,7 @@ export class Hud {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         this.toggleJournal(false);
+        this.toggleCharts(false);
         this.togglePicker(false);
       }
     });
@@ -99,7 +117,7 @@ export class Hud {
     window.clearTimeout(this.idleTimer);
     this.idleTimer = window.setTimeout(() => {
       // Pas d'effacement tant qu'un panneau interactif est ouvert.
-      if (!this.journal.classList.contains('open') && !this.picker.classList.contains('open')) this.root.classList.add('idle');
+      if (!this.anyOpen()) this.root.classList.add('idle');
     }, IDLE_MS);
   }
 
@@ -133,8 +151,13 @@ export class Hud {
     }
   }
 
+  private anyOpen(): boolean {
+    return [this.journal, this.charts, this.picker].some((p) => p.classList.contains('open'));
+  }
+
   private toggleJournal(force?: boolean): void {
     const open = force ?? !this.journal.classList.contains('open');
+    if (open) this.charts.classList.remove('open');
     this.journal.classList.toggle('open', open);
     if (open) {
       this.seenAtOpen = this.world.journalSeen;
@@ -144,6 +167,107 @@ export class Hud {
     }
     this.wake();
     this.update(this.world);
+  }
+
+  private toggleCharts(force?: boolean): void {
+    const open = force ?? !this.charts.classList.contains('open');
+    if (open) this.journal.classList.remove('open');
+    this.charts.classList.toggle('open', open);
+    if (open) this.renderCharts();
+    this.wake();
+  }
+
+  private buildCharts(): void {
+    const close = el('button', { class: 'btn', type: 'button', title: 'Fermer' }, 'Fermer');
+    close.addEventListener('click', () => this.toggleCharts(false));
+    const seg = (items: [string, string][], current: () => string, set: (v: string) => void) => {
+      const wrap = el('div', { class: 'seg', role: 'group' });
+      for (const [value, label] of items) {
+        const b = el('button', { class: 'btn', type: 'button' }, label);
+        b.addEventListener('click', () => {
+          set(value);
+          for (const x of wrap.querySelectorAll('button')) x.setAttribute('aria-pressed', String(x === b));
+          this.renderCharts();
+        });
+        b.setAttribute('aria-pressed', String(value === current()));
+        wrap.append(b);
+      }
+      return wrap;
+    };
+    const controls = el(
+      'div',
+      { class: 'controls' },
+      seg([['day', '24 h'], ['week', '7 jours'], ['all', 'Tout']], () => this.range, (v) => (this.range = v as Range)),
+      seg([['chart', 'Graphiques'], ['table', 'Tableau']], () => this.view, (v) => (this.view = v as 'chart' | 'table')),
+    );
+    this.charts.append(el('header', {}, el('h2', {}, 'Évolution de la mare'), close), controls, this.chartsBody);
+    window.addEventListener('resize', () => this.charts.classList.contains('open') && this.renderCharts());
+  }
+
+  private renderCharts(): void {
+    const w = this.world;
+    const entries = windowOf(w.history, this.range);
+    this.chartsKey = `${w.generation}|${this.range}|${this.view}`;
+    this.chartsBody.replaceChildren();
+    if (this.view === 'table') {
+      this.chartsBody.append(renderTable(entries));
+      return;
+    }
+    const gHost = el('div');
+    const lHost = el('div');
+    this.chartsBody.append(
+      el('section', { class: 'chart' }, el('h3', {}, 'Gènes moyens'), el('p', { class: 'sub' }, 'Variation en % depuis le début de la période'), gHost),
+      el('section', { class: 'chart' }, el('h3', {}, 'Population par lignée'), el('p', { class: 'sub' }, 'Nombre de créatures à chaque génération'), lHost),
+    );
+    const g = geneSeries(entries);
+    const colors = ['#338ced', '#e76624', '#00a888'];
+    const names: Record<string, string> = { speed: 'Vitesse', size: 'Taille', vision: 'Vision' };
+    renderChart(gHost, {
+      kind: 'line',
+      title: 'Évolution des gènes moyens : vitesse, taille et vision, en pourcentage depuis le début de la période',
+      generations: g.generations,
+      series: g.series.map((q, i) => ({ key: q.gene, label: names[q.gene] ?? q.gene, color: colors[GENE_NAMES.indexOf(q.gene) % colors.length] ?? colors[i]!, values: q.values })),
+      format: (v) => (Math.round(v) === 0 ? '0 %' : `${v > 0 ? '+' : '−'}${Math.abs(Math.round(v))} %`),
+    });
+    const l = lineageSeries(entries);
+    renderChart(lHost, {
+      kind: 'stacked',
+      title: 'Population de chaque lignée au fil des générations',
+      generations: l.generations,
+      series: l.series.map((q) => ({ key: String(q.lineage), label: `Lignée ${lineageColorName(q.lineage)}`, color: lineageColor(q.lineage), values: q.values })),
+      totals: l.totals,
+      format: (v) => String(Math.round(v)),
+      height: 170,
+    });
+  }
+
+  private renderAlert(world: World): void {
+    const pending = world.catastrophe;
+    const key = pending ? `${pending.kind}|${world.player.charges > 0}` : '';
+    if (key === this.alertKey) return;
+    this.alertKey = key;
+    this.alert.classList.toggle('open', !!pending);
+    this.alert.replaceChildren();
+    if (!pending) return;
+    const def = CATASTROPHES[pending.kind];
+    const err = el('div', { class: 'err', role: 'status' });
+    const status = el('span', { class: 'status' });
+    status.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 1 21h22L12 2z" fill="currentColor"/><path d="M12 9v5m0 3v.5" stroke="#0b1d26" stroke-width="2" stroke-linecap="round"/></svg>';
+    status.append('Catastrophe annoncée');
+    this.alert.append(status, el('h3', {}, def.name), el('p', {}, `${def.announce} Elle ne frappera qu'après votre décision.`));
+    for (const o of def.options) {
+      const b = el('button', { class: 'btn', type: 'button' }, o.cost > 0 ? `${o.label} · 1 action` : o.label);
+      b.disabled = o.cost > world.player.charges;
+      b.addEventListener('click', () => {
+        const res = this.cb.decide(o.id);
+        if (!res.ok) err.textContent = res.reason;
+        this.update(this.world);
+      });
+      this.alert.append(el('div', { class: 'opt' }, b, el('span', { class: 'hint' }, o.cost > world.player.charges ? 'Aucune action disponible pour le moment.' : o.hint)));
+    }
+    this.alert.append(err);
+    // Une décision attendue doit se voir : on rappelle l'interface.
+    this.wake();
   }
 
   private renderJournal(): void {
@@ -171,6 +295,8 @@ export class Hud {
     const e = world.effects;
     const lines: string[] = [];
     if (e.foodBoostLeft > 0) lines.push(`Nourriture abondante · ${e.foodBoostLeft} gén.`);
+    if (e.foodShockLeft > 0) lines.push(`Sécheresse · ${e.foodShockLeft} gén.`);
+    if (e.epidemicLeft > 0) lines.push(`Épidémie · ${e.epidemicLeft} gén.`);
     if (Math.abs(e.temperature) >= 0.05) lines.push(e.temperature > 0 ? 'Eau réchauffée' : 'Eau refroidie');
     if (e.protectionLeft > 0 && e.protectedLineage !== null) lines.push(`${capitalize(lineageLabel(e.protectedLineage))} protégée · ${e.protectionLeft} gén.`);
     this.effects.replaceChildren(...lines.map((l) => el('div', {}, l)));
@@ -182,6 +308,9 @@ export class Hud {
       this.info.append(` · prochaine dans ${formatDuration(rechargeSeconds(world) - p.chargeTimer)}`);
     }
     for (const b of Object.values(this.buttons)) b.disabled = p.charges < 1;
+
+    this.renderAlert(world);
+    if (this.charts.classList.contains('open') && this.chartsKey !== `${world.generation}|${this.range}|${this.view}`) this.renderCharts();
 
     const unread = world.journal.filter((j) => j.id > world.journalSeen).length;
     this.journalBadge.textContent = String(unread);
@@ -202,6 +331,23 @@ function dot(lineage: number): HTMLSpanElement {
   const d = el('span', { class: 'dot' });
   d.style.background = lineageColor(lineage);
   return d;
+}
+
+function renderTable(entries: readonly DetailedEntry[]): HTMLElement {
+  const table = el('table');
+  table.append(el('caption', {}, `Gènes moyens et population, de la plus récente à la plus ancienne (${Math.min(entries.length, 60)} lignes)`));
+  const head = el('tr');
+  for (const t of ['Gén.', 'Population', 'Vitesse', 'Taille', 'Vision']) head.append(el('th', { scope: 'col' }, t));
+  table.append(el('thead', {}, head));
+  const body = el('tbody');
+  for (const e of [...entries].reverse().slice(0, 60)) {
+    const r = el('tr');
+    for (const v of [e.generation, e.population, e.means.speed.toFixed(1), e.means.size.toFixed(1), e.means.vision.toFixed(1)]) r.append(el('td', {}, String(v)));
+    body.append(r);
+  }
+  table.append(body);
+  if (entries.length === 0) return el('p', { class: 'chart-empty' }, 'Aucune génération enregistrée pour l\'instant.');
+  return table;
 }
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

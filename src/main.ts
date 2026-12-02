@@ -4,6 +4,7 @@ import { createWorld, step, type World } from './sim/world';
 import { IdbStore } from './storage/idb';
 import { MemoryStore, loadSave, type LoadResult, restoreWorld, serializeWorld, type SaveStore } from './storage/save';
 import { applyAction } from './sim/actions';
+import { announce, decideCatastrophe } from './sim/catastrophe';
 import { absenceText } from './sim/journal';
 import { Hud } from './ui/hud';
 import { showToast } from './ui/toast';
@@ -44,6 +45,7 @@ async function start(): Promise<void> {
       usedSeed = res.data.seed;
       if (devGeneration > 0) world.generationSeconds = devGeneration;
       message = absenceText(catchUp(world, (Date.now() - res.data.savedAt) / 1000));
+      if (world.catastrophe) message += ' Une catastrophe attend votre décision.';
     } else if (res.status === 'too-new') {
       // On ne touche pas à une sauvegarde d'une version plus récente.
       store = new MemoryStore();
@@ -83,6 +85,11 @@ async function start(): Promise<void> {
       if (res.ok) void save();
       return res;
     },
+    decide: (option) => {
+      const res = decideCatastrophe(w, option);
+      if (res.ok) void save();
+      return res;
+    },
     markJournalSeen: (id) => {
       w.journalSeen = id;
     },
@@ -95,7 +102,7 @@ async function start(): Promise<void> {
   window.addEventListener('pagehide', save);
   void save();
 
-  if (DEV) (window as unknown as Record<string, unknown>).evolanders = { world: w, catchUp: (s: number) => catchUp(w, s) };
+  if (DEV) (window as unknown as Record<string, unknown>).evolanders = { world: w, catchUp: (s: number) => catchUp(w, s), announce: (k: Parameters<typeof announce>[1]) => announce(w, k) };
 
   const FIXED_DT = 1 / 60;
   let lastFrame = performance.now();
@@ -109,7 +116,7 @@ async function start(): Promise<void> {
     if (gapMs > ABSENCE_MS) {
       // Onglet resté en arrière-plan ou machine en veille : même rattrapage qu'à l'ouverture.
       const text = absenceText(catchUp(w, gapMs / 1000));
-      if (text) showToast(text);
+      if (text) showToast(w.catastrophe ? `${text} Une catastrophe attend votre décision.` : text);
       hud.update(w);
       acc = 0;
     } else {
