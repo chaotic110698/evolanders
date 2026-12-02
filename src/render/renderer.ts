@@ -2,7 +2,7 @@ import { Rng } from '../core/rng';
 import { lineageColor } from '../sim/lineage';
 import type { Creature } from '../sim/types';
 import { FOOD_RADIUS, WORLD_H, WORLD_W, type World } from '../sim/world';
-import { computeView, pickCreature, type View } from './view';
+import { computeView, effectiveDpr, pickCreature, type View } from './view';
 
 interface Ripple {
   x: number;
@@ -42,9 +42,16 @@ export class Renderer {
   private selectedId: number | null = null;
 
   private ripples: Ripple[] = [];
-  private prevFood = new Map<number, { x: number; y: number }>();
-  private seenCreatures = new Set<number>();
+  /** Dernier emplacement connu et dernière image où l'élément a été vu (suivi sans allocation par image). */
+  private foodSeen = new Map<number, { x: number; y: number; frame: number }>();
+  private creatureSeen = new Map<number, number>();
+  private frame = 0;
   private firstFrame = true;
+  /** Couches statiques, dessinées une fois à basse définition puis étirées. */
+  private bgLayer: HTMLCanvasElement | null = null;
+  /** Taches de lumière : basse définition, redessinées ~10 fois par seconde (elles dérivent très lentement). */
+  private causticLayer: HTMLCanvasElement | null = null;
+  private causticAt = -1;
   private foodGlow = glowSprite(48, '190,235,110');
   private light = glowSprite(256, '170,230,235');
   private plankton: { x: number; y: number; r: number; phase: number; speed: number }[];
@@ -67,12 +74,42 @@ export class Renderer {
   }
 
   private resize(): void {
-    const dpr = window.devicePixelRatio || 1;
     const w = window.innerWidth;
     const h = window.innerHeight;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
+    const dpr = effectiveDpr(w, h, window.devicePixelRatio || 1);
+    this.canvas.width = Math.max(1, Math.round(w * dpr));
+    this.canvas.height = Math.max(1, Math.round(h * dpr));
     this.view = computeView(w, h, dpr);
+    this.buildStaticLayers();
+  }
+
+  /** Fond et vignette : des dégradés lisses, donc inutile de les recalculer à chaque image en pleine définition. */
+  private buildStaticLayers(): void {
+    const lw = Math.max(2, Math.ceil(this.canvas.width / 4));
+    const lh = Math.max(2, Math.ceil(this.canvas.height / 4));
+    const layer = (paint: (g: CanvasRenderingContext2D, w: number, h: number) => void) => {
+      const c = document.createElement('canvas');
+      c.width = lw;
+      c.height = lh;
+      paint(c.getContext('2d')!, lw, lh);
+      return c;
+    };
+    this.bgLayer = layer((g, w, h) => {
+      const grad = g.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#14495a');
+      grad.addColorStop(0.55, '#0e3544');
+      grad.addColorStop(1, '#091f29');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, w, h);
+      // Vignette : assombrit les bords pour ramener l'œil vers le centre.
+      const v = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.6);
+      v.addColorStop(0, 'rgba(3,12,18,0)');
+      v.addColorStop(1, 'rgba(3,12,18,0.45)');
+      g.fillStyle = v;
+      g.fillRect(0, 0, w, h);
+    });
+    this.causticLayer = layer(() => {});
+    this.causticAt = -1;
   }
 
   setSelected(id: number | null): void {
@@ -94,12 +131,7 @@ export class Renderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    const g = ctx.createLinearGradient(0, 0, 0, this.canvas.height);
-    g.addColorStop(0, '#14495a');
-    g.addColorStop(0.55, '#0e3544');
-    g.addColorStop(1, '#091f29');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.drawImage(this.bgLayer!, 0, 0, this.canvas.width, this.canvas.height);
 
     ctx.setTransform(view.scale, 0, 0, view.scale, view.offX, view.offY);
     this.drawCaustics(t);
@@ -108,52 +140,60 @@ export class Renderer {
     this.drawFood(world, t);
     for (const c of world.creatures) this.drawCreature(c, t);
     this.drawSelection(world, t);
-
-    // Vignette : assombrit les bords pour ramener l'œil vers le centre.
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const w = this.canvas.width;
-    const h = this.canvas.height;
-    const v = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.6);
-    v.addColorStop(0, 'rgba(3,12,18,0)');
-    v.addColorStop(1, 'rgba(3,12,18,0.45)');
-    ctx.fillStyle = v;
-    ctx.fillRect(0, 0, w, h);
   }
 
   /** Déduit les effets des changements d'état : nourriture disparue = mangée, id inconnu = naissance. */
   private trackChanges(world: World, t: number): void {
-    const food = new Map(world.food.map((f) => [f.id, { x: f.x, y: f.y }]));
-    if (!this.firstFrame) {
-      let eaten = 0;
-      for (const [id, p] of this.prevFood) {
-        if (!food.has(id) && eaten++ < 12) this.ripples.push({ x: p.x, y: p.y, born: t, color: '190,235,110', max: 26, life: RIPPLE_LIFE });
-      }
-      for (const c of world.creatures) {
-        // Un nouveau-né qui apparaît progressivement ; pas d'effet pour un monde recréé d'un coup.
-        if (!this.seenCreatures.has(c.id) && c.appear < 1 && c.dying === undefined) {
-          this.ripples.push({ x: c.x, y: c.y, born: t, color: '255,255,255', max: c.genes.size * 4, life: RIPPLE_LIFE * 1.6 });
-        }
-      }
+    const frame = ++this.frame;
+    for (const f of world.food) {
+      const known = this.foodSeen.get(f.id);
+      if (known) known.frame = frame;
+      else this.foodSeen.set(f.id, { x: f.x, y: f.y, frame });
     }
-    this.prevFood = food;
-    this.seenCreatures = new Set(world.creatures.map((c) => c.id));
+    let eaten = 0;
+    for (const [id, p] of this.foodSeen) {
+      if (p.frame === frame) continue;
+      this.foodSeen.delete(id);
+      if (!this.firstFrame && eaten++ < 12) this.ripples.push({ x: p.x, y: p.y, born: t, color: '190,235,110', max: 26, life: RIPPLE_LIFE });
+    }
+    for (const c of world.creatures) {
+      // Un nouveau-né qui apparaît progressivement ; pas d'effet pour un monde recréé d'un coup.
+      if (!this.creatureSeen.has(c.id) && !this.firstFrame && c.appear < 1 && c.dying === undefined) {
+        this.ripples.push({ x: c.x, y: c.y, born: t, color: '255,255,255', max: c.genes.size * 4, life: RIPPLE_LIFE * 1.6 });
+      }
+      this.creatureSeen.set(c.id, frame);
+    }
+    for (const [id, f] of this.creatureSeen) if (f !== frame) this.creatureSeen.delete(id);
     this.firstFrame = false;
-    this.ripples = this.ripples.filter((r) => t - r.born < r.life).slice(-60);
+    if (this.ripples.length) this.ripples = this.ripples.filter((r) => t - r.born < r.life).slice(-60);
   }
 
   private drawCaustics(t: number): void {
-    const { ctx } = this;
-    ctx.globalCompositeOperation = 'lighter';
-    const drift = this.reducedMotion ? 0 : 1;
-    for (let i = 0; i < CAUSTICS; i++) {
-      const x = ((i + 0.5) / CAUSTICS) * WORLD_W + Math.sin(t * 0.06 * drift + i * 1.9) * 160;
-      const y = WORLD_H * (0.2 + 0.6 * ((i * 0.37) % 1)) + Math.cos(t * 0.045 * drift + i) * 90;
-      const s = 520 + 120 * Math.sin(t * 0.08 * drift + i * 2.3);
-      ctx.globalAlpha = 0.05 + 0.025 * Math.sin(t * 0.2 * drift + i);
-      ctx.drawImage(this.light, x - s / 2, y - s / 2, s, s);
+    const layer = this.causticLayer;
+    if (!layer) return;
+    if (t - this.causticAt > 0.1) {
+      this.causticAt = t;
+      const g = layer.getContext('2d')!;
+      const k = layer.width / this.canvas.width;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, layer.width, layer.height);
+      g.setTransform(this.view.scale * k, 0, 0, this.view.scale * k, this.view.offX * k, this.view.offY * k);
+      g.globalCompositeOperation = 'lighter';
+      const drift = this.reducedMotion ? 0 : 1;
+      for (let i = 0; i < CAUSTICS; i++) {
+        const x = ((i + 0.5) / CAUSTICS) * WORLD_W + Math.sin(t * 0.06 * drift + i * 1.9) * 160;
+        const y = WORLD_H * (0.2 + 0.6 * ((i * 0.37) % 1)) + Math.cos(t * 0.045 * drift + i) * 90;
+        const size = 520 + 120 * Math.sin(t * 0.08 * drift + i * 2.3);
+        g.globalAlpha = 0.05 + 0.025 * Math.sin(t * 0.2 * drift + i);
+        g.drawImage(this.light, x - size / 2, y - size / 2, size, size);
+      }
     }
-    ctx.globalAlpha = 1;
+    const { ctx } = this;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(layer, 0, 0, this.canvas.width, this.canvas.height);
     ctx.globalCompositeOperation = 'source-over';
+    ctx.setTransform(this.view.scale, 0, 0, this.view.scale, this.view.offX, this.view.offY);
   }
 
   private drawPlankton(t: number): void {
