@@ -99,7 +99,9 @@ export type LoadResult =
   | { status: 'ok'; data: SaveData }
   | { status: 'empty' }
   | { status: 'too-new'; version: number }
-  | { status: 'corrupt'; reason: string };
+  | { status: 'corrupt'; reason: string }
+  /** Le stockage n'a pas répondu à temps (géré par l'appelant). */
+  | { status: 'unavailable' };
 
 export function migrateSave(raw: unknown, migrations: Migrations = MIGRATIONS, target = SAVE_VERSION): LoadResult {
   if (raw === undefined || raw === null) return { status: 'empty' };
